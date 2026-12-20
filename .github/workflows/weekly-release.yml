@@ -1,0 +1,122 @@
+name: Manual Release
+
+# Releases only when started manually from GitHub Actions. Version format: YEAR.ISOWEEK.PATCH.
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Release even when there are no new commits since the last tag'
+        type: boolean
+        default: false
+
+concurrency:
+  group: weekly-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Compute version and changelog
+        id: prep
+        run: |
+          set -euo pipefail
+          ARTIFACT_ID=$(sed -n 's/^rootProject.name = "\(.*\)"/\1/p' settings.gradle.kts)
+          echo "artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+          git fetch --tags --force
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          echo "Last tag: ${LAST_TAG:-<none>}"
+          if [ -n "$LAST_TAG" ]; then RANGE="$LAST_TAG..HEAD"; else RANGE="HEAD"; fi
+
+          # New commits since the last release, excluding release chores.
+          NEW=$(git log $RANGE --no-merges --pretty=format:'%s' | grep -v -E '^chore\(release\)' || true)
+          if [ -z "$NEW" ] && [ "${{ github.event.inputs.force }}" != "true" ]; then
+            echo "No new commits since ${LAST_TAG:-start} - nothing to release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+          # Calendar version: YEAR.ISOWEEK.PATCH (matches existing scheme, e.g. 2026.28.0)
+          # %G is the year the ISO week belongs to; %Y would give 2027.53 on 1 Jan 2027.
+          YEAR=$(TZ=America/Chicago date +%G)
+          WEEK=$(( 10#$(TZ=America/Chicago date +%V) ))
+          PATCH=0
+          LATEST_THIS_WEEK=$(git tag -l "${YEAR}.${WEEK}.*" | sort -V | tail -1 || true)
+          if [ -n "$LATEST_THIS_WEEK" ]; then
+            PATCH=$(( ${LATEST_THIS_WEEK##*.} + 1 ))
+          fi
+          VERSION="${YEAR}.${WEEK}.${PATCH}"
+          echo "New version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          # Release notes (this version) + prepend to the running CHANGELOG.md
+          python3 .github/release/changelog.py "$VERSION" "$RANGE" > RELEASE_NOTES.md
+          touch CHANGELOG.md
+          cat RELEASE_NOTES.md CHANGELOG.md > CHANGELOG.new && mv CHANGELOG.new CHANGELOG.md
+
+      - name: Set project version
+        if: steps.prep.outputs.release == 'true'
+        run: sed -i 's/^version=.*/version=${{ steps.prep.outputs.version }}/' gradle.properties
+
+      # bin/ holds only the libreforgeJar output (the jar with libreforge embedded), which is the one to ship;
+      # build/libs holds the plain and -sources jars, which must NOT be released.
+      - name: Build
+        if: steps.prep.outputs.release == 'true'
+        run: ./gradlew build --no-daemon
+
+      # The libreforgeJar output is named "<name> v<version>.jar" (with a space); attach it as <name>-<version>.jar.
+      - name: Locate and name jar
+        if: steps.prep.outputs.release == 'true'
+        id: jar
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          JARS=(bin/*.jar)
+          if [ "${#JARS[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one jar in bin/, found ${#JARS[@]}"
+            exit 1
+          fi
+          VJAR="${{ steps.prep.outputs.artifact_id }}-${{ steps.prep.outputs.version }}.jar"
+          cp "${JARS[0]}" "$VJAR"
+          echo "path=$VJAR" >> "$GITHUB_OUTPUT"
+
+      - name: Commit bump + changelog, tag
+        if: steps.prep.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "joogiebear"
+          git config user.email "joogiebear@protonmail.com"
+          git add gradle.properties CHANGELOG.md
+          git commit -m "chore(release): ${{ steps.prep.outputs.version }}"
+          git tag "${{ steps.prep.outputs.version }}"
+          git push origin HEAD:${{ github.ref_name }}
+          git push origin "${{ steps.prep.outputs.version }}"
+
+      - name: GitHub Release
+        if: steps.prep.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.prep.outputs.version }}" \
+            "${{ steps.jar.outputs.path }}" \
+            --title "${{ steps.prep.outputs.version }}" \
+            --notes-file RELEASE_NOTES.md
+
