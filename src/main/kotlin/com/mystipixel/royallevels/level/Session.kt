@@ -21,6 +21,7 @@ class Session(val uuid: UUID) {
     var totalXp = 0.0
     var rewardLevels: Map<String, Int> = emptyMap()
 
+    var lastEncoded: String? = null
     var rowDirty = false
     var loadAttempts = 0
 

@@ -13,7 +13,7 @@ import java.util.List;
 public final class LevelTable {
 
     /** No level above this is ever worked out, whatever the curve says. */
-    public static final int HARD_CAP = 1_000_000;
+    public static final int HARD_CAP = 10_000;
 
     private final Curve curve;
     private final int maxLevel;

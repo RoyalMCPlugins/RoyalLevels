@@ -2,6 +2,8 @@ package com.mystipixel.royallevels.core;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
@@ -19,6 +21,7 @@ public final class LevelData {
     private static final Pattern ID = Pattern.compile("[a-z0-9_]{1,100}");
 
     private final Map<String, Double> values = new TreeMap<>();
+    private final Set<String> seen = new TreeSet<>();
     private double bonus;
     private int level;
     private int paid;
@@ -51,6 +54,17 @@ public final class LevelData {
         }
     }
 
+    /** Whether a read track has given a number on this profile yet (its first reading is a quiet backfill). */
+    public boolean seen(String track) {
+        return seen.contains(track);
+    }
+
+    public void markSeen(String track) {
+        if (ID.matcher(track).matches()) {
+            seen.add(track);
+        }
+    }
+
     public Map<String, Double> values() {
         return Collections.unmodifiableMap(values);
     }
@@ -60,7 +74,9 @@ public final class LevelData {
     }
 
     public void bonus(double bonus) {
-        this.bonus = Double.isFinite(bonus) ? bonus : 0.0;
+        if (Double.isFinite(bonus)) {
+            this.bonus = bonus;
+        }
     }
 
     /** The level last applied to this profile. With keep-level-on-xp-loss it never goes down. */
@@ -96,6 +112,7 @@ public final class LevelData {
         out.append(";l=").append(level);
         out.append(";p=").append(paid);
         out.append(";s=").append(seeded ? 1 : 0);
+        out.append(";k=").append(String.join(",", seen));
         out.append(";t=");
         boolean first = true;
         for (Map.Entry<String, Double> entry : values.entrySet()) {
@@ -135,6 +152,17 @@ public final class LevelData {
                     case "l" -> data.level(Integer.parseInt(value));
                     case "p" -> data.paid(Integer.parseInt(value));
                     case "s" -> data.seeded(value.equals("1"));
+                    case "k" -> {
+                        if (value.isEmpty()) {
+                            break;
+                        }
+                        for (String id : value.split(",")) {
+                            if (!ID.matcher(id).matches()) {
+                                return null;
+                            }
+                            data.seen.add(id);
+                        }
+                    }
                     case "t" -> {
                         if (value.isEmpty()) {
                             break;

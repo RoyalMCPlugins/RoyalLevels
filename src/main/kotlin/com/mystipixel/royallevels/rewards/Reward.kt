@@ -61,6 +61,10 @@ class Reward(
         conditions = Conditions.compile(conditionConfigs, ViolationContext(plugin, "Reward $id conditions"))
         incomplete = effects.size < effectConfigs.size || conditions.size < conditionConfigs.size
 
+    }
+
+    // registered only once the file is accepted, so a rejected edit never repoints them
+    override fun onRegister() {
         PlayerPlaceholder(plugin, id) { player -> LevelService.rewardLevel(player, id).toString() }.register()
         PlayerPlaceholder(plugin, "${id}_numeral") { player -> LevelService.rewardLevel(player, id).toNumeral() }
             .register()

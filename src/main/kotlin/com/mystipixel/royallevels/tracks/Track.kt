@@ -172,11 +172,11 @@ class Track(
         incomplete = countMethods.size < config.getSubsections("count-methods").size
                 || updateCounters.size < config.getStrings("update-triggers").size
                 || conditions.size < config.getSubsections("conditions").size
-
-        registerPlaceholders()
     }
 
+    // placeholders are registered only once the file is accepted, so a rejected edit never repoints them
     override fun onRegister() {
+        registerPlaceholders()
         val counting = object : Accumulator {
             override fun accept(player: Player, count: Double) = LevelService.countTrack(player, this@Track, count)
         }

@@ -207,7 +207,8 @@ public final class Store {
 
     private static Season season(ResultSet rs) throws SQLException {
         long ended = rs.getLong(4);
-        return new Season(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.wasNull() ? null : ended);
+        boolean running = rs.wasNull();
+        return new Season(rs.getLong(1), rs.getString(2), rs.getLong(3), running ? null : ended);
     }
 
     // ---- boards (own connection, any thread) ----

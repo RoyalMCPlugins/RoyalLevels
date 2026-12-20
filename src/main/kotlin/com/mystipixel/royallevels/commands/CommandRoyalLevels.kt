@@ -184,6 +184,8 @@ object CommandRoyalLevels : PluginCommand(
                 }
             }
 
+            // rows are written every 30 seconds; queue them now so the season uses current XP
+            LevelService.flushAll()
             executor.submit<Season?>("season $action", Callable { work() }).whenComplete { season: Season?, error: Throwable? ->
                 Bukkit.getScheduler().runTask(levels, Runnable {
                     when {

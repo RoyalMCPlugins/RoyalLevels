@@ -64,4 +64,25 @@ class LevelDataTest {
         assertEquals(0, data.level());
         assertEquals(1.0, data.value("a"));
     }
+
+    @Test
+    void seenTracksRoundTrip() {
+        LevelData data = LevelData.fresh();
+        assertFalse(data.seen("mining"));
+        data.markSeen("mining");
+        data.markSeen("Bad Id");
+        LevelData back = LevelData.decode(data.encode());
+        assertNotNull(back);
+        assertTrue(back.seen("mining"));
+        assertFalse(back.seen("Bad Id"));
+        assertNull(LevelData.decode("1;k=Bad-Id"));
+    }
+
+    @Test
+    void badBonusKeepsTheOldValue() {
+        LevelData data = LevelData.fresh();
+        data.bonus(50);
+        data.bonus(Double.POSITIVE_INFINITY);
+        assertEquals(50.0, data.bonus());
+    }
 }

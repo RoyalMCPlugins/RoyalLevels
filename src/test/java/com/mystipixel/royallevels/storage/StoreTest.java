@@ -101,6 +101,7 @@ class StoreTest {
 
         Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "Winter"));
         assertTrue(season.active());
+        assertTrue(db.tx().inTransaction(tx -> store.activeSeason(tx)).active());
         assertTrue(store.seasonGains(season.id()).isEmpty()); // no gain yet
 
         save(alice, "a1", false, 1250);

@@ -71,6 +71,10 @@ object LevelService : Listener {
     // a gain_level_xp effect that gives level XP must not loop
     private var dispatchingGain = false
 
+    // effects that give level XP call back into commit; past this depth the XP is kept but runs nothing more
+    private const val MAX_COMMIT_DEPTH = 4
+    private var commitDepth = 0
+
     fun session(player: Player): Session? = sessions[player.uniqueId]
 
     private fun ready(player: Player): Session? = sessions[player.uniqueId]?.takeIf { it.ready }
@@ -176,11 +180,14 @@ object LevelService : Listener {
         session.profile = key
         session.ironman = ironman
         session.data = data
-        session.paidPlayer = paid
+        // the profile's own record is a lower bound: those levels were paid, whatever the table says
+        // (a deleted or moved database, a session with the database down, the setting just switched on)
+        session.paidPlayer = maxOf(paid, data.paid())
         session.totalXp = totalXp(data)
         session.rewardLevels = LevelSettings.rewardLevels(data.level())
         player.toDispatcher().updateHolders()
-        readAll(player, session, seed = !data.seeded())
+        session.lastEncoded = data.encode()
+        readAll(player, session)
     }
 
     // ---- reading ----
@@ -201,16 +208,21 @@ object LevelService : Listener {
             }
             val tracks = session.pendingReads.mapNotNull { Tracks.getByID(it) }
             session.pendingReads.clear()
-            readTracks(player, session, tracks, seed = false)
+            readTracks(player, session, tracks)
         }
     }
 
     /** Reads every value track of an online player. */
-    fun readAll(player: Player, session: Session, seed: Boolean = false) {
-        readTracks(player, session, Tracks.values().filter { !it.isCounted }, seed)
+    fun readAll(player: Player, session: Session) {
+        readTracks(player, session, Tracks.values().filter { !it.isCounted })
     }
 
-    private fun readTracks(player: Player, session: Session, tracks: Collection<Track>, seed: Boolean) {
+    /**
+     * The first number read from a track on a profile is a backfill: its tiers pay XP but run no
+     * tier-up effects, and the player gets one catch-up line. That covers a first join, a reset and a
+     * track added later. A track counts as backfilled only once it gave a number.
+     */
+    private fun readTracks(player: Player, session: Session, tracks: Collection<Track>) {
         val data = session.data ?: return
         val changes = mutableListOf<TierChange>()
         for (track in tracks) {
@@ -222,16 +234,17 @@ object LevelService : Listener {
             }
             val value = readValue(player, track) ?: continue
             val old = data.value(track.id)
+            val backfill = !data.seen(track.id)
+            data.markSeen(track.id)
             if (data.raise(track.id, value)) {
-                changes += TierChange(track, track.tierOf(old), track.tierOf(value))
+                changes += TierChange(track, track.tierOf(old), track.tierOf(value), quiet = backfill)
             }
         }
-        if (seed) {
+        val summary = changes.any { it.quiet && it.to > it.from }
+        if (summary) {
             data.seeded(true)
-            commit(player, session, changes, quiet = true, summary = true)
-        } else {
-            commit(player, session, changes)
         }
+        commit(player, session, changes, summary = summary)
     }
 
     private fun readValue(player: Player, track: Track): Double? {
@@ -290,6 +303,9 @@ object LevelService : Listener {
             return false
         }
         if (multiply && plugin.isDisabledIn(player.world)) {
+            return false
+        }
+        if (multiply && plugin.configYml.getBool("levels.prevent-levelling-while-afk") && AFKManager.isAfk(player)) {
             return false
         }
         val event = PlayerLevelXpGainEvent(player, amount)
@@ -354,7 +370,7 @@ object LevelService : Listener {
                 store.database().tx().inTransaction { tx -> store.deleteProfile(tx, player.uniqueId, key) }
             }
         }
-        readAll(player, session, seed = true)
+        readAll(player, session)
         return true
     }
 
@@ -367,7 +383,7 @@ object LevelService : Listener {
 
     // ---- the heart ----
 
-    class TierChange(val track: Track, val from: Int, val to: Int)
+    class TierChange(val track: Track, val from: Int, val to: Int, val quiet: Boolean = false)
 
     private fun trackXp(data: LevelData): Double {
         var total = 0.0
@@ -389,6 +405,12 @@ object LevelService : Listener {
     private fun commit(player: Player, session: Session, changes: List<TierChange>, quiet: Boolean = false,
                        summary: Boolean = false) {
         val data = session.data ?: return
+        var skipEffects = false
+        if (commitDepth >= MAX_COMMIT_DEPTH) {
+            plugin.logger.warning("Level XP for ${player.name} given from inside $MAX_COMMIT_DEPTH nested level-up " +
+                    "or tier-up effects was saved without running more effects (an effect loop in the config?).")
+            skipEffects = true
+        }
         if (ProfileHook.profileKey(player) != session.profile) {
             // the profile changed under us: never write one profile's level into another
             profileChanged(player)
@@ -412,9 +434,13 @@ object LevelService : Listener {
             savePaid(player.uniqueId, newLevel)
         }
 
-        player.profile.write(DATA_KEY, data.encode())
+        val encoded = data.encode()
+        if (encoded != session.lastEncoded || newTotal != session.totalXp) {
+            player.profile.write(DATA_KEY, encoded)
+            session.lastEncoded = encoded
+            session.rowDirty = true
+        }
         session.totalXp = newTotal
-        session.rowDirty = true
 
         if (newLevel != oldLevel) {
             session.rewardLevels = LevelSettings.rewardLevels(newLevel)
@@ -422,10 +448,26 @@ object LevelService : Listener {
         }
 
         val catchUp = summary || newLevel - oldLevel > 1
+        if (skipEffects) {
+            return
+        }
+        commitDepth++
+        try {
+            runCommitEffects(player, session, changes, quiet, summary, catchUp, oldLevel, newLevel, toPay, oldTotal, newTotal)
+        } finally {
+            commitDepth--
+        }
+    }
 
+    private fun runCommitEffects(player: Player, session: Session, changes: List<TierChange>, quiet: Boolean,
+                                 summary: Boolean, catchUp: Boolean, oldLevel: Int, newLevel: Int, toPay: IntRange,
+                                 oldTotal: Double, newTotal: Double) {
         // ---- effects, after the state is saved ----
         if (!quiet) {
             for (change in changes) {
+                if (change.quiet) {
+                    continue
+                }
                 for (tier in (change.from + 1)..change.to) {
                     tierUp(player, change.track, tier)
                 }
@@ -445,11 +487,6 @@ object LevelService : Listener {
                 sendCatchUp(player, oldLevel, newLevel)
             } else {
                 sendLevelUp(player, newLevel)
-            }
-        } else if (toPay.first <= toPay.last) {
-            // a level reached before but never paid (the database was down at the time)
-            for (level in toPay) {
-                runLevelUpEffects(player, level)
             }
         }
 
@@ -691,9 +728,14 @@ object LevelService : Listener {
         }
         val interval = plugin.configYml.getInt("levels.read-interval").coerceAtLeast(10) * 20L
         plugin.scheduler.global().runTimer(interval, interval) {
-            for (player in Bukkit.getOnlinePlayers()) {
-                val session = ready(player) ?: continue
-                readAll(player, session)
+            // spread over a second so a full server is not read in one tick
+            Bukkit.getOnlinePlayers().forEachIndexed { index, player ->
+                plugin.scheduler.global().runLater((index % 20).toLong() + 1) {
+                    val session = ready(player) ?: return@runLater
+                    if (player.isOnline) {
+                        readAll(player, session)
+                    }
+                }
             }
         }
         plugin.scheduler.global().runTimer(600, 600) {
@@ -701,6 +743,14 @@ object LevelService : Listener {
                 val session = sessions[player.uniqueId] ?: continue
                 flushRow(player, session)
             }
+        }
+    }
+
+    /** Queues every online player's leaderboard row now (before a season starts or ends). */
+    fun flushAll() {
+        for (player in Bukkit.getOnlinePlayers()) {
+            val session = sessions[player.uniqueId] ?: continue
+            flushRow(player, session)
         }
     }
 
