@@ -11,6 +11,7 @@ messages:
   not-loaded: "&c%player%'s level has not loaded yet. Try again in a moment."
   gave-level-xp: "Gave %player% %amount% level XP!"
   set-level: "Set %player%'s level to %amount%!"
+  gave-track: "Gave %player% %amount% on %track%&r!"
   set-track: "Set %player%'s %track% &rvalue to %amount%!"
   recalculated-player: "&fRecalculated %player%: level %level%."
   recalculated-all-players: "&fRecalculated %amount% online players."

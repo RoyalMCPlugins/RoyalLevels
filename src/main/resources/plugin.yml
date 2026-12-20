@@ -49,6 +49,7 @@ permissions:
       royallevels.command.give: true
       royallevels.command.set: true
       royallevels.command.settrack: true
+      royallevels.command.givetrack: true
       royallevels.command.recalc: true
       royallevels.command.reset: true
       royallevels.command.season: true
@@ -74,6 +75,9 @@ permissions:
     default: op
   royallevels.command.settrack:
     description: Allows the use of /royallevels settrack.
+    default: op
+  royallevels.command.givetrack:
+    description: Allows the use of /royallevels givetrack.
     default: op
   royallevels.command.recalc:
     description: Allows the use of /royallevels recalc.

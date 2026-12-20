@@ -47,6 +47,8 @@ update-triggers:
 # Use value: whenever a placeholder exists.
 # An XP Gain method takes a trigger, conditions, and filters,
 # and a multiplier or value, the same as EcoSkills xp-gain-methods.
+# count-methods: [] makes a track that only the give_track_progress effect and
+# /royallevels givetrack add to, for sources with no trigger (a boss whose kill is a command).
 # count-methods:
 #   - trigger: kill
 #     value: 1

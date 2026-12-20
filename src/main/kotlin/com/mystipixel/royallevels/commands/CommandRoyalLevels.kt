@@ -33,6 +33,7 @@ object CommandRoyalLevels : PluginCommand(
             .addSubcommand(Give)
             .addSubcommand(SetLevel)
             .addSubcommand(SetTrack)
+            .addSubcommand(GiveTrack)
             .addSubcommand(Recalc)
             .addSubcommand(Reset)
             .addSubcommand(SeasonCommand)
@@ -123,6 +124,26 @@ object CommandRoyalLevels : PluginCommand(
             1 -> players(args[0])
             2 -> StringUtil.copyPartialMatches(args[1], Tracks.values().map { it.id }, mutableListOf())
             3 -> StringUtil.copyPartialMatches(args[2], listOf("0", "1", "10", "100"), mutableListOf())
+            else -> emptyList()
+        }
+    }
+
+    /** Adds to a counted track, the same as the give_track_progress effect. For command-only sources. */
+    object GiveTrack : Subcommand(plugin, "givetrack", "royallevels.command.givetrack", false) {
+        override fun onExecute(sender: CommandSender, args: List<String>) {
+            val player = loaded(sender, notifyPlayerRequired(args.getOrNull(0), "invalid-player")) ?: return
+            val track = notifyNull(Tracks.getByID(args.getOrNull(1)?.lowercase())?.takeIf { it.isCounted }, "invalid-track")
+            val amount = notifyNull(args.getOrNull(2)?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() } ?: 1.0,
+                "invalid-amount")
+            LevelService.giveTrackProgress(player, track, amount)
+            sender.sendMessage(message("gave-track", "%player%" to player.name, "%track%" to track.name,
+                "%amount%" to amount.pretty()))
+        }
+
+        override fun tabComplete(sender: CommandSender, args: List<String>): List<String> = when (args.size) {
+            1 -> players(args[0])
+            2 -> StringUtil.copyPartialMatches(args[1], Tracks.values().filter { it.isCounted }.map { it.id }, mutableListOf())
+            3 -> StringUtil.copyPartialMatches(args[2], listOf("1"), mutableListOf())
             else -> emptyList()
         }
     }

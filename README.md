@@ -62,6 +62,7 @@ selects SQLite (default) or MySQL.
 | `/royallevels give <player> <xp>` | `royallevels.command.give` | bonus level XP |
 | `/royallevels set <player> <level>` | `royallevels.command.set` | set the level |
 | `/royallevels settrack <player> <track> <value>` | `royallevels.command.settrack` | repair a track value |
+| `/royallevels givetrack <player> <track> [amount]` | `royallevels.command.givetrack` | add to a counted track (command-only sources) |
 | `/royallevels recalc [player\|all]` | `royallevels.command.recalc` | read every track again |
 | `/royallevels reset <player>` | `royallevels.command.reset` | start the current profile over |
 | `/royallevels season start <name>\|end\|info` | `royallevels.command.season` | seasons |

@@ -112,8 +112,9 @@ class Track(
     val incomplete: Boolean
 
     init {
-        if (valueExpression == null && config.getSubsections("count-methods").isEmpty()) {
-            throw IllegalArgumentException("a track needs a value or count-methods")
+        if (valueExpression == null && !config.has("count-methods")) {
+            throw IllegalArgumentException("a track needs a value or count-methods (count-methods: [] for a track " +
+                    "fed only by give_track_progress or /royallevels givetrack)")
         }
         if (valueExpression != null && config.getSubsections("count-methods").isNotEmpty()) {
             throw IllegalArgumentException("a track takes a value or count-methods, not both")
