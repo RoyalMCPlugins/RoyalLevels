@@ -1,0 +1,170 @@
+package com.mystipixel.royallevels.level
+
+import com.mystipixel.royallevels.NumberInjectable
+import com.mystipixel.royallevels.core.Curve
+import com.mystipixel.royallevels.core.LevelTable
+import com.mystipixel.royallevels.core.RewardSchedule
+import com.mystipixel.royallevels.plugin
+import com.mystipixel.royallevels.rewards.Rewards
+import com.mystipixel.royallevels.tracks.Tracks
+import com.willfp.eco.core.placeholder.context.placeholderContext
+import com.willfp.eco.core.progression.LevelCurves
+import com.willfp.eco.util.evaluateExpression
+import com.willfp.eco.util.toNiceString
+import com.willfp.libreforge.ViolationContext
+import com.willfp.libreforge.effects.Chain
+import com.willfp.libreforge.effects.Effects
+import com.willfp.libreforge.effects.executors.impl.NormalExecutorFactory
+import java.util.TreeMap
+
+/**
+ * The level itself, read from config.yml the way an EcoSkills skill file is read: the curve, rewards,
+ * level-up effects, placeholders, reward messages and prefixes.
+ */
+object LevelSettings {
+
+    class Snapshot(
+        val table: LevelTable,
+        val keepLevel: Boolean,
+        val rewards: List<RewardSchedule>,
+        val levelUpEffects: Chain?,
+        val perPlayer: Boolean,
+        val placeholders: List<Pair<String, String>>,
+        val rewardMessages: TreeMap<Int, List<String>>,
+        val prefixes: TreeMap<Int, String>
+    )
+
+    @Volatile
+    private var current: Snapshot? = null
+
+    val snapshot: Snapshot
+        get() = current ?: throw IllegalStateException("RoyalLevels settings are not loaded yet")
+
+    fun isLoaded() = current != null
+
+    /** Re-reads config.yml. If it has no usable curve (a broken file reads as empty), the last good settings stay. */
+    fun reload() {
+        val config = plugin.configYml
+        val formula = config.getStringOrNull("xp-formula")
+        val requirements = config.getDoublesOrNull("xp-requirements")
+        if (formula == null && requirements.isNullOrEmpty()) {
+            if (current != null) {
+                plugin.logger.severe("config.yml has neither xp-formula nor xp-requirements (is the file " +
+                        "broken?); keeping the last good settings.")
+                return
+            }
+            plugin.logger.severe("config.yml has neither xp-formula nor xp-requirements; using xp-formula: 100.")
+        }
+
+        val parsed = LevelCurves.parse(
+            formula ?: if (requirements.isNullOrEmpty()) "100" else null,
+            requirements,
+            config.getIntOrNull("max-level"),
+            // Levels start at 0, as in EcoSkills: requirements[0] is the cost of level 1.
+            startLevel = 0,
+            freeFirstLevel = false
+        ) { expression, level ->
+            evaluateExpression(expression, placeholderContext(injectable = NumberInjectable("level" to level)))
+        }
+        for (problem in parsed.problems) {
+            plugin.logger.warning("config.yml: ${problem.path} - ${problem.message}")
+        }
+        val curve = parsed.curve
+        val table = LevelTable(object : Curve {
+            override fun xpToReach(level: Int) = curve.xpToReach(level)
+            override fun maxLevel() = curve.maxLevel
+        })
+
+        val rewards = config.getSubsections("rewards").mapNotNull {
+            val id = it.getString("reward")
+            if (Rewards.getByID(id) == null) {
+                plugin.logger.warning("config.yml: rewards lists '$id', which is not a file in the rewards folder")
+                return@mapNotNull null
+            }
+            RewardSchedule(
+                id,
+                it.getInt("levels"),
+                it.getIntOrNull("start-level"),
+                it.getIntOrNull("end-level"),
+                it.getIntOrNull("every"),
+                it.getIntsOrNull("level-list")
+            )
+        }
+
+        val chain = Effects.compileChain(
+            config.getSubsections("level-up-effects"),
+            NormalExecutorFactory.create(),
+            ViolationContext(plugin, "config.yml level-up-effects")
+        )
+
+        val placeholders = config.getSubsection("placeholders").getKeys(false).map { key ->
+            key to config.getString("placeholders.$key")
+        }
+
+        val messages = TreeMap<Int, List<String>>()
+        for (key in config.getSubsection("reward-messages").getKeys(false)) {
+            val level = key.toIntOrNull() ?: continue
+            messages[level] = config.getStrings("reward-messages.$key")
+        }
+
+        val prefixes = TreeMap<Int, String>()
+        for (key in config.getSubsection("prefixes").getKeys(false)) {
+            val level = key.toIntOrNull() ?: continue
+            prefixes[level] = config.getString("prefixes.$key")
+        }
+
+        current = Snapshot(
+            table,
+            config.getBoolOrNull("keep-level-on-xp-loss") ?: true,
+            rewards,
+            chain,
+            config.getBoolOrNull("level-up-effects-per-player") ?: true,
+            placeholders,
+            messages,
+            prefixes
+        )
+
+        val trackXp = Tracks.values().sumOf { it.ladder.totalXp() }
+        plugin.logger.info("Loaded ${Tracks.values().size} tracks worth ${trackXp.toNiceString()} level XP " +
+                "(level ${table.progress(trackXp).level()} when everything is done).")
+    }
+
+    /** The custom placeholders of config.yml, worked out for a level. */
+    fun placeholderValues(level: Int): Map<String, String> {
+        val context = placeholderContext(injectable = NumberInjectable("level" to level))
+        return snapshot.placeholders.associate { (key, expression) ->
+            key to (runCatching { evaluateExpression(expression, context) }.getOrDefault(0.0)).toNiceString()
+        }
+    }
+
+    /** reward-messages for a level: the highest configured level at or below it. */
+    fun rewardMessages(level: Int): List<String> {
+        val entry = snapshot.rewardMessages.floorEntry(level) ?: snapshot.rewardMessages.firstEntry() ?: return emptyList()
+        return entry.value
+    }
+
+    fun prefix(level: Int): String {
+        val entry = snapshot.prefixes.floorEntry(level) ?: return ""
+        return entry.value.replace("%level%", level.toString())
+    }
+
+    /** Each reward's level at a player level. */
+    fun rewardLevels(level: Int): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        for (schedule in snapshot.rewards) {
+            val amount = schedule.cumulative(level)
+            if (amount > 0) {
+                out.merge(schedule.reward(), amount, Int::plus)
+            }
+        }
+        return out
+    }
+
+    /** The highest level shown in the level road: the max level, or what finishing every track reaches. */
+    fun displayMaxLevel(): Int {
+        val table = snapshot.table
+        val everything = Tracks.values().sumOf { it.ladder.totalXp() }
+        val reach = table.progress(everything).level() + 1
+        return reach.coerceIn(1, table.maxLevel().coerceAtLeast(1))
+    }
+}

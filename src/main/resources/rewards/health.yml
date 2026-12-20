@@ -1,0 +1,10 @@
+name: "&c❤ Health"
+placeholder: "%level% * 0.5"
+description: "&a+%placeholder% &7hearts"
+
+effects:
+  - id: bonus_health
+    args:
+      health: "%level%"
+
+conditions: [ ]

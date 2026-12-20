@@ -1,0 +1,18 @@
+# The ID of the group is the name of the .yml file,
+# for example skills.yml has the ID of skills
+# Tracks join a group with group: <id> in their file.
+# _example.yml is not loaded.
+
+name: "&aSkills" # The display name of the group.
+gui:
+  icon: diamond_pickaxe # The icon of the group in the GUI.
+  position: # The position of the group in the GUI.
+    row: 3
+    column: 3
+  lore: # The lore of the group icon in the GUI.
+    - "&7Level up your skills."
+    - ""
+    - "&fLevel XP: &e%xp_earned%&7/&e%xp_total%"
+    - ""
+    - "&8Click to view tracks"
+  hidden: false # (Optional) Leave the group out of the level menu.

@@ -1,0 +1,100 @@
+# The ID of the track is the name of the .yml file,
+# for example mining.yml has the ID of mining
+# You can place tracks anywhere in this folder,
+# including in subfolders if you want to organize your track configs
+# _example.yml is not loaded.
+
+# A track is one number RoyalLevels watches for a player, split into tiers.
+# Each tier pays level XP once. The highest value the player ever reached is what counts,
+# so losing progress and earning it again never pays twice.
+#
+# Only track things that cannot be lent or raised for a moment: a skill level or a
+# collection is fine, a coin balance or a stat boosted by a potion is not.
+
+name: "&aMining Skill" # The display name of the track.
+group: skills # The group of the track, from the groups folder.
+hide-before-tier-1: false # If true, the track is hidden in the GUI until the player reaches tier 1.
+
+description: # The description lore of the track
+  - "&7Level up Mining to progress."
+  - "&7Tier: &e%tier%&7/&e%max_tier%"
+  - "&7Level XP earned: &e%xp_earned%&7/&e%xp_total%"
+
+gui:
+  icon: diamond_pickaxe # The icon of the track in the GUI.
+  position: # (Optional) A fixed position; without it, tracks fill tracks-gui.track-slots in order.
+    row: 2
+    column: 3
+    page: 1 # (Optional) The page the track appears on. Defaults to 1.
+  lore: # The lore of the track icon in the GUI.
+    - "%description%"
+
+# There are two ways to give a track its number:
+#  1. A value that is read from a placeholder or expression
+#  2. Count methods that count triggers, the same as in EcoCollections
+
+# Value
+# Read on join, every levels.read-interval seconds, and one tick after any of the update-triggers.
+# A reading that is not a plain number (empty, "MAX", "1.2k") is ignored.
+# A value track backfills: a player who already has the progress gets the XP on their first join.
+value: "%ecoskills_mining%"
+# Triggers that cause the value to be read again.
+update-triggers:
+  - level_up_skill
+
+# Count methods
+# Counted from triggers while RoyalLevels is installed, so they cannot backfill.
+# Use value: whenever a placeholder exists.
+# An XP Gain method takes a trigger, conditions, and filters,
+# and a multiplier or value, the same as EcoSkills xp-gain-methods.
+# count-methods:
+#   - trigger: kill
+#     value: 1
+#     filters:
+#       entities:
+#         - zombie
+
+# (Optional) How count methods add up: total (the default) adds every count,
+# highest keeps the highest single count seen, for triggers whose value is
+# already a tier or level, such as minion_upgrade.
+# count-type: total
+
+# There are two ways to specify tier requirements:
+#  1. A formula to calculate for infinite tiers
+#  2. A list of requirements for each tier
+
+# Formula
+# %tier% (or %level%) is the tier being reached.
+tier-formula: "%tier%" # Tier 1 needs a value of 1, tier 2 needs 2, and so on.
+max-tier: 60 # Required with tier-formula. A value above the last tier is ignored.
+
+# List
+# tier-requirements:
+#   - 50
+#   - 100
+#   - 250
+
+# The level XP given for each tier. Given once per tier.
+# Either one expression for every tier (%tier% is the tier), or a list with one entry per tier.
+tier-xp: 5
+# tier-xp:
+#   - 4
+#   - 8
+#   - 15
+
+# Effects to be run when the player tiers up.
+# %tier% is the tier the player just reached.
+# Not run for tiers counted by a player's first join (the backfill).
+tier-up-effects:
+  - tier: all # The tier at which to run the effect. Can be a specific tier number or "all" for every tier up.
+    effects:
+      - id: send_message
+        args:
+          message: "&aMining %tier% &8» &f+%tier_xp% Level XP"
+
+# Effects to be run when the player completes the track.
+completion-effects: [ ]
+
+# Conditions to be met to progress the track.
+# If any condition is not met, the track does not move (value reads and counts are skipped).
+conditions: [ ]

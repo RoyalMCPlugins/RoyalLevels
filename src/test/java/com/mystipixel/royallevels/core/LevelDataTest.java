@@ -1,0 +1,67 @@
+package com.mystipixel.royallevels.core;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class LevelDataTest {
+
+    @Test
+    void roundTrips() {
+        LevelData data = LevelData.fresh();
+        data.raise("mining", 12);
+        data.raise("wheat_collection", 3.5);
+        data.bonus(-40.25);
+        data.level(7);
+        data.paid(6);
+        data.seeded(true);
+        LevelData back = LevelData.decode(data.encode());
+        assertNotNull(back);
+        assertEquals(12.0, back.value("mining"));
+        assertEquals(3.5, back.value("wheat_collection"));
+        assertEquals(-40.25, back.bonus());
+        assertEquals(7, back.level());
+        assertEquals(6, back.paid());
+        assertTrue(back.seeded());
+        assertEquals(data.encode(), back.encode());
+    }
+
+    @Test
+    void raiseOnlyGoesUp() {
+        LevelData data = LevelData.fresh();
+        assertTrue(data.raise("a", 10));
+        assertFalse(data.raise("a", 5));
+        assertFalse(data.raise("a", Double.NaN));
+        assertEquals(10.0, data.value("a"));
+        data.set("a", 2);
+        assertEquals(2.0, data.value("a"));
+        data.set("a", 0);
+        assertFalse(data.values().containsKey("a"));
+    }
+
+    @Test
+    void blankIsFreshAndJunkIsNull() {
+        LevelData fresh = LevelData.decode("");
+        assertNotNull(fresh);
+        assertFalse(fresh.seeded());
+        assertNotNull(LevelData.decode(null));
+        assertNull(LevelData.decode("2;b=0"));
+        assertNull(LevelData.decode("1;b=abc"));
+        assertNull(LevelData.decode("1;t=Bad-Id:4"));
+        assertNull(LevelData.decode("1;t=noColon"));
+        assertNull(LevelData.decode("garbage"));
+    }
+
+    @Test
+    void unknownKeysAreIgnoredAndNanIsCleared() {
+        LevelData data = LevelData.decode("1;b=NaN;l=-3;x=future;t=a:1.0");
+        assertNotNull(data);
+        assertEquals(0.0, data.bonus());
+        assertEquals(0, data.level());
+        assertEquals(1.0, data.value("a"));
+    }
+}

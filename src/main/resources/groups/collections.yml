@@ -1,0 +1,12 @@
+name: "&eCollections"
+gui:
+  icon: chest
+  position:
+    row: 3
+    column: 5
+  lore:
+    - "&7Gather items for your collections."
+    - ""
+    - "&fLevel XP: &e%xp_earned%&7/&e%xp_total%"
+    - ""
+    - "&8Click to view tracks"

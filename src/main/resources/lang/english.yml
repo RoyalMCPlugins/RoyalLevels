@@ -1,0 +1,41 @@
+messages:
+  prefix: "&6&lRoyalLevels&r &8» &r"
+  no-permission: "&cYou don't have permission to do this!"
+  not-player: "&cThis command must be run by a player"
+  invalid-command: "&cUnknown subcommand!"
+  reloaded: "Reloaded in %time%ms! Loaded %tracks% tracks and %rewards% rewards."
+
+  invalid-player: "&cInvalid player!"
+  invalid-track: "&cInvalid track!"
+  invalid-amount: "&cInvalid amount!"
+  not-loaded: "&c%player%'s level has not loaded yet. Try again in a moment."
+  gave-level-xp: "Gave %player% %amount% level XP!"
+  set-level: "Set %player%'s level to %amount%!"
+  set-track: "Set %player%'s %track% &rvalue to %amount%!"
+  recalculated-player: "&fRecalculated %player%: level %level%."
+  recalculated-all-players: "&fRecalculated %amount% online players."
+  reset-player: "&fReset %player%'s level on their current profile!"
+  other-level: "&f%player% &fis &6Level %level% &8(&e%total_xp% &fXP&8)"
+  season-started: "&fStarted season &e%season%&f."
+  season-ended: "&fEnded season &e%season%&f."
+  no-season: "&cNo season is running."
+  season-info: "&fSeason &e%season%&f started %date%."
+  storage-error: "&cThe database could not be reached. See the console."
+
+line-wrap-color: "&8"
+
+top-line-format: "%rank%. %player% - Level %level%"
+top:
+  empty-position: "&cN/A"
+  format:
+    - "---- %board% Leaderboard ----"
+    - "%lines%"
+  boards:
+    level: "Level"
+    ironman: "Ironman"
+    season: "Season"
+
+menu:
+  title: "Your Level"
+
+infinity: "∞"

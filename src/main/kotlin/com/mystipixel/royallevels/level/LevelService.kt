@@ -1,0 +1,727 @@
+package com.mystipixel.royallevels.level
+
+import com.mystipixel.royallevels.api.RoyalLevelsApi
+import com.mystipixel.royallevels.api.event.PlayerLevelUpEvent
+import com.mystipixel.royallevels.api.event.PlayerLevelXpGainEvent
+import com.mystipixel.royallevels.api.event.PlayerTrackTierUpEvent
+import com.mystipixel.royallevels.core.LevelData
+import com.mystipixel.royallevels.core.Numbers
+import com.mystipixel.royallevels.hooks.ProfileHook
+import com.mystipixel.royallevels.libreforge.Elements
+import com.mystipixel.royallevels.plugin
+import com.mystipixel.royallevels.pretty
+import com.mystipixel.royallevels.rewards.Rewards
+import com.mystipixel.royallevels.storage.ProfileRow
+import com.mystipixel.royallevels.tracks.CountType
+import com.mystipixel.royallevels.tracks.Track
+import com.mystipixel.royallevels.tracks.Tracks
+import com.willfp.eco.core.data.keys.PersistentDataKey
+import com.willfp.eco.core.data.keys.PersistentDataKeyType
+import com.willfp.eco.core.data.profile
+import com.willfp.eco.core.integrations.afk.AFKManager
+import com.willfp.eco.core.integrations.placeholder.PlaceholderManager
+import com.willfp.eco.core.placeholder.context.placeholderContext
+import com.willfp.eco.core.sound.PlayableSound
+import com.willfp.eco.util.evaluateExpression
+import com.willfp.eco.util.formatEco
+import com.willfp.eco.util.toComponent
+import com.willfp.eco.util.toNumeral
+import com.willfp.libreforge.NamedValue
+import com.willfp.libreforge.effects.Chain
+import com.willfp.libreforge.toDispatcher
+import com.willfp.libreforge.triggers.DispatchedTrigger
+import com.willfp.libreforge.triggers.Trigger
+import com.willfp.libreforge.triggers.TriggerData
+import com.willfp.libreforge.updateHolders
+import net.kyori.adventure.title.Title
+import org.bukkit.Bukkit
+import org.bukkit.ChatColor
+import org.bukkit.GameMode
+import org.bukkit.entity.Player
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
+import org.bukkit.event.Listener
+import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.event.player.PlayerQuitEvent
+import java.time.Duration
+import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Every player's level: loading it with their profile, reading and counting tracks, working out XP and
+ * level, and running what a tier or level up runs. Main thread only, apart from the database work.
+ */
+object LevelService : Listener {
+
+    /** Everything RoyalLevels stores per profile, in one eco value (see LevelData). */
+    val DATA_KEY: PersistentDataKey<String> = PersistentDataKey(
+        plugin.createNamespacedKey("data"),
+        PersistentDataKeyType.STRING,
+        ""
+    )
+
+    // after a join, eco and RoyalSkyblock are given this long to load the profile before it is read
+    private const val JOIN_DELAY_TICKS = 40L
+    private const val SWITCH_DELAY_TICKS = 5L
+    private const val MAX_LOAD_ATTEMPTS = 60
+
+    private val sessions = ConcurrentHashMap<UUID, Session>()
+
+    // a gain_level_xp effect that gives level XP must not loop
+    private var dispatchingGain = false
+
+    fun session(player: Player): Session? = sessions[player.uniqueId]
+
+    private fun ready(player: Player): Session? = sessions[player.uniqueId]?.takeIf { it.ready }
+
+    // ---- loading ----
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onJoin(event: PlayerJoinEvent) {
+        val session = Session(event.player.uniqueId)
+        sessions[event.player.uniqueId] = session
+        scheduleLoad(event.player, session, JOIN_DELAY_TICKS)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onQuit(event: PlayerQuitEvent) {
+        val session = sessions.remove(event.player.uniqueId) ?: return
+        session.token++
+        flushRow(event.player, session)
+    }
+
+    /** RoyalSkyblock moved the player to another profile: forget everything and load the new one. */
+    fun profileChanged(player: Player) {
+        val session = sessions[player.uniqueId] ?: return
+        flushRow(player, session)
+        session.data = null
+        session.profile = null
+        session.rewardLevels = emptyMap()
+        session.pendingReads.clear()
+        player.toDispatcher().updateHolders()
+        scheduleLoad(player, session, SWITCH_DELAY_TICKS)
+    }
+
+    /** A RoyalSkyblock profile was deleted: its line leaves the leaderboards with it. */
+    fun profileDeleted(profileKey: String) {
+        val store = plugin.store() ?: return
+        plugin.dbExecutor()?.submit("delete profile") {
+            store.database().tx().inTransaction { tx -> store.deleteProfile(tx, profileKey) }
+        }
+    }
+
+    private fun scheduleLoad(player: Player, session: Session, delay: Long) {
+        val token = ++session.token
+        session.loadAttempts = 0
+        plugin.scheduler.global().runLater(delay) { load(player, session, token) }
+    }
+
+    private fun load(player: Player, session: Session, token: Int) {
+        if (session.token != token || !player.isOnline || sessions[player.uniqueId] !== session) {
+            return
+        }
+        if (!LevelSettings.isLoaded()) {
+            plugin.scheduler.global().runLater(20) { load(player, session, token) }
+            return
+        }
+        val key = ProfileHook.profileKey(player)
+        if (key == null) {
+            // RoyalSkyblock has not loaded their profile yet
+            if (++session.loadAttempts <= MAX_LOAD_ATTEMPTS) {
+                plugin.scheduler.global().runLater(20) { load(player, session, token) }
+            } else {
+                plugin.logger.warning("${player.name} still has no RoyalSkyblock profile after a minute; " +
+                        "their level is not loaded this session.")
+            }
+            return
+        }
+        val raw = player.profile.read(DATA_KEY)
+        val data = LevelData.decode(raw)
+        if (data == null) {
+            plugin.logger.severe("${player.name}'s saved level on profile $key could not be read; it is left as it " +
+                    "is and not changed this session. Saved value: $raw")
+            return
+        }
+        val ironman = ProfileHook.isIronman(player)
+        val store = plugin.store()
+        val executor = plugin.dbExecutor()
+        if (LevelSettings.snapshot.perPlayer && store != null && executor != null) {
+            executor.submit("paid level", Callable {
+                store.database().tx().inTransaction { tx -> store.paidLevel(tx, player.uniqueId) }
+            }).whenComplete { paid: Int?, error: Throwable? ->
+                plugin.scheduler.global().run {
+                    if (error != null) {
+                        plugin.logger.warning("Could not read ${player.name}'s paid level-up effects (${error.message}); " +
+                                "using the profile's own record this session.")
+                    }
+                    finishLoad(player, session, token, key, ironman, data, paid ?: data.paid())
+                }
+            }
+        } else {
+            finishLoad(player, session, token, key, ironman, data, data.paid())
+        }
+    }
+
+    private fun finishLoad(player: Player, session: Session, token: Int, key: String, ironman: Boolean,
+                           data: LevelData, paid: Int) {
+        if (session.token != token || !player.isOnline || sessions[player.uniqueId] !== session) {
+            return
+        }
+        if (ProfileHook.profileKey(player) != key) {
+            // switched again while the database answered
+            scheduleLoad(player, session, SWITCH_DELAY_TICKS)
+            return
+        }
+        session.profile = key
+        session.ironman = ironman
+        session.data = data
+        session.paidPlayer = paid
+        session.totalXp = totalXp(data)
+        session.rewardLevels = LevelSettings.rewardLevels(data.level())
+        player.toDispatcher().updateHolders()
+        readAll(player, session, seed = !data.seeded())
+    }
+
+    // ---- reading ----
+
+    /** Reads a track again on the next tick (EcoCollections fires its trigger before it saves the tier). */
+    fun readSoon(player: Player, track: Track) {
+        val session = ready(player) ?: return
+        session.pendingReads += track.id
+        if (session.readScheduled) {
+            return
+        }
+        session.readScheduled = true
+        plugin.scheduler.global().runLater(1) {
+            session.readScheduled = false
+            if (!session.ready || sessions[player.uniqueId] !== session || !player.isOnline) {
+                session.pendingReads.clear()
+                return@runLater
+            }
+            val tracks = session.pendingReads.mapNotNull { Tracks.getByID(it) }
+            session.pendingReads.clear()
+            readTracks(player, session, tracks, seed = false)
+        }
+    }
+
+    /** Reads every value track of an online player. */
+    fun readAll(player: Player, session: Session, seed: Boolean = false) {
+        readTracks(player, session, Tracks.values().filter { !it.isCounted }, seed)
+    }
+
+    private fun readTracks(player: Player, session: Session, tracks: Collection<Track>, seed: Boolean) {
+        val data = session.data ?: return
+        val changes = mutableListOf<TierChange>()
+        for (track in tracks) {
+            if (track.isCounted) {
+                continue
+            }
+            if (track.hasConditions && !track.conditions.areMet(player.toDispatcher(), com.willfp.libreforge.EmptyProvidedHolder)) {
+                continue
+            }
+            val value = readValue(player, track) ?: continue
+            val old = data.value(track.id)
+            if (data.raise(track.id, value)) {
+                changes += TierChange(track, track.tierOf(old), track.tierOf(value))
+            }
+        }
+        if (seed) {
+            data.seeded(true)
+            commit(player, session, changes, quiet = true, summary = true)
+        } else {
+            commit(player, session, changes)
+        }
+    }
+
+    private fun readValue(player: Player, track: Track): Double? {
+        val expression = track.valueExpression ?: return null
+        val text = ChatColor.stripColor(PlaceholderManager.translatePlaceholders(expression, player)) ?: return null
+        val plain = Numbers.parse(text)
+        if (plain.isPresent) {
+            return plain.asDouble
+        }
+        if (Numbers.isArithmetic(text)) {
+            return runCatching { evaluateExpression(text) }.getOrNull()?.takeIf { it.isFinite() }
+        }
+        return null
+    }
+
+    // ---- counting ----
+
+    /** A count method of a counted track fired. */
+    fun countTrack(player: Player, track: Track, count: Double) {
+        if (plugin.isDisabledIn(player.world)) {
+            return
+        }
+        if (plugin.configYml.getBool("levels.prevent-levelling-while-afk") && AFKManager.isAfk(player)) {
+            return
+        }
+        if (player.gameMode == GameMode.CREATIVE || player.gameMode == GameMode.SPECTATOR) {
+            return
+        }
+        giveTrackProgress(player, track, count)
+    }
+
+    /** Adds to a counted track (count methods and the give_track_progress effect). */
+    fun giveTrackProgress(player: Player, track: Track, amount: Double): Boolean {
+        val session = ready(player) ?: return false
+        val data = session.data ?: return false
+        if (!track.isCounted || !amount.isFinite() || amount <= 0) {
+            return false
+        }
+        if (track.hasConditions && !track.conditions.areMet(player.toDispatcher(), com.willfp.libreforge.EmptyProvidedHolder)) {
+            return false
+        }
+        val old = data.value(track.id)
+        val target = if (track.countType == CountType.HIGHEST) amount else old + amount
+        if (!data.raise(track.id, target)) {
+            return false
+        }
+        commit(player, session, listOf(TierChange(track, track.tierOf(old), track.tierOf(target))))
+        return true
+    }
+
+    /** Gives bonus level XP (give_level_xp, the API, /royallevels give). */
+    fun giveLevelXp(player: Player, amount: Double, multiply: Boolean = true): Boolean {
+        val session = ready(player) ?: return false
+        val data = session.data ?: return false
+        if (!amount.isFinite() || amount <= 0) {
+            return false
+        }
+        if (multiply && plugin.isDisabledIn(player.world)) {
+            return false
+        }
+        val event = PlayerLevelXpGainEvent(player, amount)
+        Bukkit.getPluginManager().callEvent(event)
+        if (event.isCancelled) {
+            return false
+        }
+        var gained = event.amount
+        if (multiply) {
+            gained *= Elements.EffectLevelXpMultiplier.multiplierFor(player)
+        }
+        if (!gained.isFinite() || gained <= 0) {
+            return false
+        }
+        data.bonus(data.bonus() + gained)
+        commit(player, session, emptyList())
+        return true
+    }
+
+    // ---- admin ----
+
+    fun setLevel(player: Player, level: Int): Boolean {
+        val session = ready(player) ?: return false
+        val data = session.data ?: return false
+        val table = LevelSettings.snapshot.table
+        val target = level.coerceIn(0, table.maxLevel())
+        val needed = table.totalFor(target)
+        if (needed.isInfinite()) {
+            return false
+        }
+        val trackXp = trackXp(data)
+        data.bonus(needed - trackXp)
+        if (target < data.level()) {
+            data.level(target)
+        }
+        commit(player, session, emptyList())
+        return true
+    }
+
+    fun setTrack(player: Player, track: Track, value: Double): Boolean {
+        val session = ready(player) ?: return false
+        val data = session.data ?: return false
+        val old = data.value(track.id)
+        data.set(track.id, value)
+        val change = TierChange(track, track.tierOf(old), track.tierOf(data.value(track.id)))
+        commit(player, session, listOf(change), quiet = true)
+        return true
+    }
+
+    /** Starts the player's current profile over. Read tracks are read again as on a first join. */
+    fun reset(player: Player): Boolean {
+        val session = ready(player) ?: return false
+        val old = session.data ?: return false
+        val fresh = LevelData.fresh()
+        fresh.paid(old.paid()) // what already ran never runs twice
+        session.data = fresh
+        session.totalXp = 0.0
+        val key = session.profile
+        val store = plugin.store()
+        if (store != null && key != null) {
+            plugin.dbExecutor()?.submit("reset profile") {
+                store.database().tx().inTransaction { tx -> store.deleteProfile(tx, player.uniqueId, key) }
+            }
+        }
+        readAll(player, session, seed = true)
+        return true
+    }
+
+    /** Reads every value track again and corrects the level. */
+    fun recalc(player: Player): Boolean {
+        val session = ready(player) ?: return false
+        readAll(player, session)
+        return true
+    }
+
+    // ---- the heart ----
+
+    class TierChange(val track: Track, val from: Int, val to: Int)
+
+    private fun trackXp(data: LevelData): Double {
+        var total = 0.0
+        for (track in Tracks.values()) {
+            total += track.ladder.xpAt(track.tierOf(data.value(track.id)))
+        }
+        return total
+    }
+
+    private fun totalXp(data: LevelData): Double = trackXp(data) + data.bonus()
+
+    /**
+     * Saves a change and runs everything it causes. [quiet] skips tier-up effects (the first-join
+     * backfill, admin changes); [summary] sends the one catch-up message instead of one per level.
+     *
+     * State is worked out and saved first; effects run after, so an effect that gives more XP (and
+     * calls back in here) sees a finished state.
+     */
+    private fun commit(player: Player, session: Session, changes: List<TierChange>, quiet: Boolean = false,
+                       summary: Boolean = false) {
+        val data = session.data ?: return
+        if (ProfileHook.profileKey(player) != session.profile) {
+            // the profile changed under us: never write one profile's level into another
+            profileChanged(player)
+            return
+        }
+        val settings = LevelSettings.snapshot
+        val oldTotal = session.totalXp
+        val newTotal = totalXp(data)
+        val computed = settings.table.progress(newTotal).level()
+        val oldLevel = data.level()
+        val newLevel = if (settings.keepLevel) maxOf(oldLevel, computed) else computed
+        data.level(newLevel)
+
+        val paidMark = if (settings.perPlayer) session.paidPlayer else data.paid()
+        val toPay = if (newLevel > paidMark) (paidMark + 1)..newLevel else IntRange.EMPTY
+        if (newLevel > data.paid()) {
+            data.paid(newLevel)
+        }
+        if (settings.perPlayer && newLevel > session.paidPlayer) {
+            session.paidPlayer = newLevel
+            savePaid(player.uniqueId, newLevel)
+        }
+
+        player.profile.write(DATA_KEY, data.encode())
+        session.totalXp = newTotal
+        session.rowDirty = true
+
+        if (newLevel != oldLevel) {
+            session.rewardLevels = LevelSettings.rewardLevels(newLevel)
+            player.toDispatcher().updateHolders()
+        }
+
+        val catchUp = summary || newLevel - oldLevel > 1
+
+        // ---- effects, after the state is saved ----
+        if (!quiet) {
+            for (change in changes) {
+                for (tier in (change.from + 1)..change.to) {
+                    tierUp(player, change.track, tier)
+                }
+            }
+        }
+
+        if (newLevel > oldLevel) {
+            for (level in (oldLevel + 1)..newLevel) {
+                Bukkit.getPluginManager().callEvent(PlayerLevelUpEvent(player, level, catchUp))
+                val data2 = TriggerData(player = player, location = player.location, value = level.toDouble())
+                Elements.TriggerLevelUpOverall.dispatch(player.toDispatcher(), data2)
+                if (level in toPay) {
+                    runLevelUpEffects(player, level)
+                }
+            }
+            if (catchUp) {
+                sendCatchUp(player, oldLevel, newLevel)
+            } else {
+                sendLevelUp(player, newLevel)
+            }
+        } else if (toPay.first <= toPay.last) {
+            // a level reached before but never paid (the database was down at the time)
+            for (level in toPay) {
+                runLevelUpEffects(player, level)
+            }
+        }
+
+        val gained = newTotal - oldTotal
+        if (gained > 0 && !summary) {
+            if (!dispatchingGain) {
+                dispatchingGain = true
+                try {
+                    Elements.TriggerGainLevelXp.dispatch(
+                        player.toDispatcher(),
+                        TriggerData(player = player, location = player.location, value = gained)
+                    )
+                } finally {
+                    dispatchingGain = false
+                }
+            }
+            sendGain(player, session, gained)
+        }
+    }
+
+    private fun tierUp(player: Player, track: Track, tier: Int) {
+        Bukkit.getPluginManager().callEvent(PlayerTrackTierUpEvent(player, track.id, tier))
+        val triggerData = TriggerData(player = player, location = player.location, value = tier.toDouble(), text = track.id)
+        Elements.TriggerTierUpTrack.dispatch(player.toDispatcher(), triggerData)
+        val tierXp = track.ladder.xpOf(tier)
+        for (chain in listOf(track.allTierRewards, track.tierRewards[tier])) {
+            runChain(player, Elements.TriggerTierUpTrack, chain ?: continue, triggerData, listOf(
+                NamedValue("tier", tier),
+                NamedValue("tier_numeral", tier.toNumeral()),
+                NamedValue("previous_tier", tier - 1),
+                NamedValue("tier_xp", tierXp.pretty())
+            ))
+        }
+        if (tier == track.maxTier) {
+            track.completionEffects?.let { chain ->
+                runChain(player, Elements.TriggerTierUpTrack, chain, triggerData, listOf(NamedValue("tier", tier)))
+            }
+        }
+    }
+
+    private fun runLevelUpEffects(player: Player, level: Int) {
+        val chain = LevelSettings.snapshot.levelUpEffects ?: return
+        val values = mutableListOf(
+            NamedValue("level", level),
+            NamedValue("level_numeral", level.toNumeral()),
+            NamedValue("previous_level", level - 1),
+            NamedValue("previous_level_numeral", (level - 1).toNumeral())
+        )
+        for ((key, value) in LevelSettings.placeholderValues(level)) {
+            values += NamedValue(key, value)
+        }
+        runChain(player, Elements.TriggerLevelUpOverall, chain,
+            TriggerData(player = player, location = player.location, value = level.toDouble()), values)
+    }
+
+    private fun runChain(player: Player, trigger: Trigger, chain: Chain, data: TriggerData, values: List<NamedValue>) {
+        val dispatched = DispatchedTrigger(player.toDispatcher(), trigger, data)
+        dispatched.addPlaceholders(values)
+        try {
+            chain.trigger(dispatched)
+        } catch (e: Exception) {
+            plugin.logger.warning("An effect failed for ${player.name}: ${e.message}")
+        }
+    }
+
+    private fun savePaid(uuid: UUID, level: Int) {
+        val store = plugin.store() ?: return
+        plugin.dbExecutor()?.submit("paid level") {
+            store.database().tx().inTransaction { tx -> store.raisePaidLevel(tx, uuid, level) }
+        }
+    }
+
+    // ---- messages ----
+
+    /** Fills %rewards% and the level placeholders into lines, for messages and the level road. */
+    fun levelLines(lines: List<String>, player: Player, level: Int): List<String> {
+        val values = LevelSettings.placeholderValues(level)
+        val rewardLevels = LevelSettings.rewardLevels(level)
+        fun String.fill(): String {
+            var out = this
+            for ((key, value) in values) {
+                out = out.replace("%$key%", value)
+            }
+            for ((id, rewardLevel) in rewardLevels) {
+                Rewards.getByID(id)?.let { out = it.addPlaceholdersInto(out, rewardLevel, player) }
+            }
+            return out
+                .replace("%level_numeral%", level.toNumeral())
+                .replace("%previous_level%", (level - 1).toString())
+                .replace("%level%", level.toString())
+        }
+        return lines.flatMap { line ->
+            if (line.contains("%rewards%")) {
+                val margin = " ".repeat(line.length - line.trimStart().length)
+                LevelSettings.rewardMessages(level).map { margin + it }
+            } else {
+                listOf(line)
+            }
+        }.map { it.fill().formatEco(placeholderContext(player = player)) }
+    }
+
+    private fun sendLevelUp(player: Player, level: Int) {
+        val config = plugin.configYml
+        if (config.getBool("levels.level-up.message.enabled")) {
+            levelLines(config.getStrings("levels.level-up.message.message"), player, level).forEach(player::sendMessage)
+        }
+        if (config.getBool("levels.level-up.title.enabled")) {
+            val lines = levelLines(listOf(config.getString("levels.level-up.title.title"),
+                config.getString("levels.level-up.title.subtitle")), player, level)
+            player.showTitle(Title.title(lines[0].toComponent(), lines[1].toComponent(), Title.Times.times(
+                Duration.ofMillis((config.getDouble("levels.level-up.title.fade-in") * 1000).toLong()),
+                Duration.ofMillis((config.getDouble("levels.level-up.title.stay") * 1000).toLong()),
+                Duration.ofMillis((config.getDouble("levels.level-up.title.fade-out") * 1000).toLong())
+            )))
+        }
+        playLevelUpSound(player)
+    }
+
+    private fun sendCatchUp(player: Player, from: Int, to: Int) {
+        val config = plugin.configYml
+        if (config.getBool("levels.level-up.message.enabled")) {
+            config.getStrings("levels.level-up.message.catch-up-message").forEach {
+                player.sendMessage(it.replace("%previous_level%", from.toString()).replace("%level%", to.toString())
+                    .formatEco(placeholderContext(player = player)))
+            }
+        }
+        playLevelUpSound(player)
+    }
+
+    private fun playLevelUpSound(player: Player) {
+        if (plugin.configYml.getBool("levels.level-up.sound.enabled")) {
+            PlayableSound.create(plugin.configYml.getSubsection("levels.level-up.sound"))?.playTo(player)
+        }
+    }
+
+    private fun sendGain(player: Player, session: Session, gained: Double) {
+        val config = plugin.configYml
+        if (config.getBool("levels.gain-xp.action-bar.enabled")) {
+            val progress = displayProgress(session)
+            val text = config.getString("levels.gain-xp.action-bar.message")
+                .replace("%gained_xp%", gained.pretty())
+                .replace("%current_xp%", progress.first.pretty())
+                .replace("%required_xp%", progress.second.pretty())
+                .replace("%level%", (session.data?.level() ?: 0).toString())
+                .formatEco(placeholderContext(player = player))
+            player.sendActionBar(text.toComponent())
+        }
+        if (config.getBool("levels.gain-xp.sound.enabled")) {
+            PlayableSound.create(config.getSubsection("levels.gain-xp.sound"))?.playTo(player)
+        }
+    }
+
+    // ---- reads for placeholders, menus and other plugins ----
+
+    fun level(player: Player): Int = ready(player)?.data?.level() ?: 0
+
+    fun totalXp(player: Player): Double = ready(player)?.totalXp ?: 0.0
+
+    fun bonusXp(player: Player): Double = ready(player)?.data?.bonus() ?: 0.0
+
+    fun isLoaded(player: Player): Boolean = ready(player) != null
+
+    /** XP into the current level and the XP the next one costs. */
+    fun displayProgress(player: Player): Pair<Double, Double> {
+        val session = ready(player) ?: return 0.0 to LevelSettings.snapshot.table.costOf(1)
+        return displayProgress(session)
+    }
+
+    private fun displayProgress(session: Session): Pair<Double, Double> {
+        val level = session.data?.level() ?: 0
+        val table = LevelSettings.snapshot.table
+        val base = table.totalFor(level)
+        val next = table.totalFor(level + 1)
+        val current = if (base.isInfinite()) 0.0 else (session.totalXp - base).coerceAtLeast(0.0)
+        val required = if (next.isInfinite() || base.isInfinite()) Double.POSITIVE_INFINITY else next - base
+        return current to required
+    }
+
+    fun trackValue(player: Player, track: Track): Double = ready(player)?.data?.value(track.id) ?: 0.0
+
+    fun rewardLevel(player: Player, rewardId: String): Int = ready(player)?.rewardLevels?.get(rewardId) ?: 0
+
+    fun rewardLevels(player: Player): Map<String, Int> = ready(player)?.rewardLevels ?: emptyMap()
+
+    object ApiBackend : RoyalLevelsApi.Backend {
+        override fun level(player: UUID): Int {
+            val online = Bukkit.getPlayer(player) ?: return -1
+            return ready(online)?.data?.level() ?: -1
+        }
+
+        override fun totalXp(player: UUID): Double {
+            val online = Bukkit.getPlayer(player) ?: return -1.0
+            return ready(online)?.totalXp ?: -1.0
+        }
+
+        override fun trackTier(player: UUID, track: String): Int {
+            val online = Bukkit.getPlayer(player) ?: return -1
+            val session = ready(online) ?: return -1
+            val t = Tracks.getByID(track) ?: return -1
+            return t.tierOf(session.data?.value(t.id) ?: 0.0)
+        }
+
+        override fun giveLevelXp(player: UUID, amount: Double): Boolean {
+            val online = Bukkit.getPlayer(player) ?: return false
+            return giveLevelXp(online, amount)
+        }
+    }
+
+    // ---- lifecycle ----
+
+    /** After a reload: config changes take effect for everyone online at once. */
+    fun onReload() {
+        for (player in Bukkit.getOnlinePlayers()) {
+            val session = sessions[player.uniqueId]
+            if (session == null) {
+                // the plugin was enabled with players online
+                val fresh = Session(player.uniqueId)
+                sessions[player.uniqueId] = fresh
+                scheduleLoad(player, fresh, 1)
+                continue
+            }
+            if (session.ready) {
+                session.rewardLevels = LevelSettings.rewardLevels(session.data!!.level())
+                readAll(player, session)
+                player.toDispatcher().updateHolders()
+            }
+        }
+    }
+
+    fun startTasks() {
+        // profile switches on a RoyalSkyblock without the switch event, and leaderboard rows
+        plugin.scheduler.global().runTimer(40, 40) {
+            for (player in Bukkit.getOnlinePlayers()) {
+                val session = sessions[player.uniqueId] ?: continue
+                if (session.ready && ProfileHook.profileKey(player) != session.profile) {
+                    profileChanged(player)
+                }
+            }
+        }
+        val interval = plugin.configYml.getInt("levels.read-interval").coerceAtLeast(10) * 20L
+        plugin.scheduler.global().runTimer(interval, interval) {
+            for (player in Bukkit.getOnlinePlayers()) {
+                val session = ready(player) ?: continue
+                readAll(player, session)
+            }
+        }
+        plugin.scheduler.global().runTimer(600, 600) {
+            for (player in Bukkit.getOnlinePlayers()) {
+                val session = sessions[player.uniqueId] ?: continue
+                flushRow(player, session)
+            }
+        }
+    }
+
+    fun shutdown() {
+        for (player in Bukkit.getOnlinePlayers()) {
+            val session = sessions[player.uniqueId] ?: continue
+            flushRow(player, session)
+        }
+        sessions.clear()
+    }
+
+    private fun flushRow(player: Player, session: Session) {
+        if (!session.rowDirty || !session.ready) {
+            return
+        }
+        session.rowDirty = false
+        val store = plugin.store() ?: return
+        val row = ProfileRow(player.uniqueId, session.profile!!, player.name, session.ironman,
+            session.data!!.level(), session.totalXp)
+        plugin.dbExecutor()?.submit("save profile") {
+            store.database().tx().inTransaction { tx -> store.saveProfile(tx, row) }
+        }
+    }
+}

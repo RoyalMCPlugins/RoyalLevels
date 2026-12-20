@@ -1,0 +1,12 @@
+name: "&aSkills"
+gui:
+  icon: diamond_pickaxe
+  position:
+    row: 3
+    column: 3
+  lore:
+    - "&7Level up your skills."
+    - ""
+    - "&fLevel XP: &e%xp_earned%&7/&e%xp_total%"
+    - ""
+    - "&8Click to view tracks"

@@ -1,0 +1,25 @@
+name: "&aFarming Skill"
+group: skills
+
+description:
+  - "&7Level up Farming to progress."
+  - "&7Tier: &e%tier%&7/&e%max_tier%"
+  - "&7Level XP earned: &e%xp_earned%&7/&e%xp_total%"
+
+gui:
+  icon: golden_hoe
+  lore:
+    - "%description%"
+
+value: "%ecoskills_farming%"
+update-triggers:
+  - level_up_skill
+
+tier-formula: "%tier%"
+max-tier: 50
+
+tier-xp: 5
+
+tier-up-effects: [ ]
+completion-effects: [ ]
+conditions: [ ]

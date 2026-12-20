@@ -1,0 +1,430 @@
+#
+# RoyalLevels
+# by joogiebear
+#
+
+# One level for everything a player has done on the server. The level is worked out from tracks
+# (the tracks folder): each track watches one number, such as a skill level or a collection, and
+# pays level XP once for every tier the player reaches on it.
+
+# Worlds that RoyalLevels should be disabled in.
+# Counted tracks and give_level_xp do not count there. Read tracks are still read.
+disabled-in-worlds: [ ]
+
+storage:
+  # sqlite (one server) or mysql / mariadb (a network sharing one database).
+  # Only the leaderboard, seasons and the record of paid level-up effects live here.
+  # Levels themselves are stored in eco's player data, so they follow RoyalSkyblock profiles.
+  type: sqlite
+  sqlite-file: levels.db
+  table-prefix: rl
+  mysql:
+    host: localhost
+    port: 3306
+    database: royallevels
+    username: root
+    password: ""
+    properties: "useSSL=false"
+    pool-size: 4
+
+leaderboard:
+  # You can disable the top leaderboard if you don't want it
+  enabled: true
+
+  # Leaderboard refresh timing, entry caps, and rank display are configured
+  # server-wide in eco's own config.yml, under the leaderboards: section.
+
+
+# There are two ways to specify level XP requirements:
+#  1. A formula to calculate for infinite levels
+#  2. A list of XP requirements for each level
+
+# Formula
+# %level% is the level being reached, so "100 * %level%" makes level 1 cost 100 and level 2 cost 200.
+xp-formula: 100
+# max-level: 500 # (Optional) The max level, if not specified, there is no max level
+
+# List
+# xp-requirements:
+#   - 50
+#   - 125
+#   - 200
+
+# If a config change lowers a player's XP (a track file removed, tier-xp lowered),
+# they keep the level they had. Set to false to let the level follow the XP down.
+keep-level-on-xp-loss: true
+
+
+# The rewards given on level up
+# You specify a reward from the rewards folder,
+# the number of levels to give it, and optionally
+# a start and end level, which are inclusive.
+
+# An example reward config:
+# - reward: health
+#   levels: 1
+#   start-level: 10
+#   end-level: 20
+#   every: 2
+
+rewards:
+  - reward: health
+    levels: 1
+
+  - reward: armor
+    levels: 1
+    start-level: 10
+    every: 5
+
+
+# Effects to run when the player levels up
+# %level% is the level the player leveled up to.
+# If you want to restrict this to certain levels, you can use
+# require: %level% = 20, or require: %level% < 50, etc.
+# If you want this to run every x levels, you can use
+# every: <levels>
+# Each level's effects run once. A player who jumps several levels at once
+# (first join, a new track added) gets the effects of every level in between.
+level-up-effects:
+  - id: give_money
+    args:
+      amount: "%coins%"
+      every: 5
+
+# If level up effects run once per player instead of once per profile.
+# Keep this on if any of them give something that can be traded,
+# or players could farm them by making new profiles.
+level-up-effects-per-player: true
+
+
+# Custom placeholders to be used in descriptions, messages and level up effects,
+# Don't add % to the IDs, this is done automatically
+# The value takes a %level% placeholder and is a mathematical expression
+placeholders:
+  coins: "500 + 250 * %level%"
+
+
+# The chat messages to send on level up,
+# and the lore that will be shown with %rewards% in the GUI
+
+# The number dictates the minimum level for this text to show for
+# Adding new levels will override this text on those levels or above
+reward-messages:
+  1:
+    - " &8» &r&f+1 %royallevels_health_name%"
+  10:
+    - " &8» &r&f+1 %royallevels_health_name%"
+    - " &8» &r&f+1 %royallevels_armor_name% &7every 5 levels"
+    - " &8» &r&6%coins% coins &7every 5 levels"
+
+
+# The prefix shown with %royallevels_prefix%
+# The number dictates the minimum level for this prefix to show for
+prefixes:
+  0: "&8[%level%]"
+  1: "&7[%level%]"
+  40: "&a[%level%]"
+  80: "&b[%level%]"
+  120: "&d[%level%]"
+  160: "&6[%level%]"
+
+
+gui:
+  rows: 6
+
+  # The amount of time (in milliseconds) that the GUI icons should be cached for
+  # Prevents spamming the GUI to cause lag
+  cache-ttl: 2000
+
+  mask:
+    # The way the mask works is by having a list of materials
+    # And then a pattern to use those materials.
+
+    # The pattern is the rows in the GUI
+    # Each line must be 9 long, and the amount of rows should be the amount of rows in the GUI
+    # A zero represents nothing
+    # A 1 represents the first material
+    # A 2 represents the second material
+    # And so on, you can add up to 9.
+
+    materials:
+      - gray_stained_glass_pane
+      - black_stained_glass_pane
+    pattern:
+      - "211101112"
+      - "211111112"
+      - "210000012"
+      - "210000012"
+      - "211111112"
+      - "211101112"
+
+  player-info:
+    row: 1
+    column: 5
+    locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+    enabled: true
+    name: "&f%player%&f's &fLevel"
+    lore:
+      - "&f"
+      - " &fLevel: &6%royallevels_level%"
+      - " &fProgress: &e%royallevels_current_xp%&8/&7%royallevels_required_xp% &fXP"
+      - " &fTotal XP: &e%royallevels_total_xp%"
+      - " &fRank: &e%royallevels_rank%"
+      - "&f"
+      - "&eClick to view Level Progression!"
+
+  # The groups (from the groups folder) are placed by their own gui.position.
+
+  close:
+    enabled: true
+    item: barrier
+    name: "&cClose"
+    location:
+      row: 6
+      column: 5
+    locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+  # Custom GUI slots; see here for a how-to: https://hub.auxilor.io/wiki/eco/pages#custom-gui-slots
+  custom-slots: [ ]
+
+
+level-gui:
+  title: "&7Levels &8(%page%/%max_page%)"
+  rows: 6
+
+  page-change-sound:
+    enabled: true
+    sound: ui.button.click
+    pitch: 1.0
+    volume: 1.0
+
+  mask:
+    materials:
+      - black_stained_glass_pane
+    pattern:
+      - "111111111"
+      - "111111111"
+      - "111111111"
+      - "111111111"
+      - "111111111"
+      - "111111111"
+
+  progression-slots:
+    # To set the order of the pattern,
+    # Use 1-9 and then a-z: a goes after 9.
+    pattern:
+      - "109ab0jkl"
+      - "2080c0i0m"
+      - "3070d0h0n"
+      - "4560efg0o"
+      - "00000000p"
+      - "00000000q"
+
+    # The amount of the item as a function of the level
+    item-amount: "%level%"
+    # For example, increasing every 10 levels would be "ceil((%level% + 1) / 10)"
+    # The value is always rounded down.
+
+    prev-page:
+      item: arrow name:"&fPrevious Page"
+      location:
+        row: 6
+        column: 4
+      locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+    next-page:
+      item: arrow name:"&fNext Page"
+      item-inactive: gray_dye name:"&7Next Page"
+      location:
+        row: 6
+        column: 6
+      locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+    close:
+      enabled: true
+      material: barrier
+      name: "&cClose"
+      location:
+        row: 6
+        column: 5
+      locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+    unlocked:
+      item: lime_stained_glass_pane
+      name: "&aLevel %level%"
+      lore:
+        - "&f"
+        - "&fRewards:"
+        - "%rewards%"
+        - "&f"
+        - "&aUNLOCKED"
+    in-progress:
+      item: yellow_stained_glass_pane
+      name: "&eLevel %level%"
+      lore:
+        - "&f"
+        - "&fRewards:"
+        - "%rewards%"
+        - "&f"
+        - "&fProgress:"
+        - "&8» &e%percentage_progress%%"
+        - "&8» &e%current_xp%&8/&7%required_xp% &fXP"
+    locked:
+      item: red_stained_glass_pane
+      name: "&cLevel %level%"
+      lore:
+        - "&f"
+        - "&fRewards:"
+        - "%rewards%"
+
+  # Custom GUI slots; see here for a how-to: https://hub.auxilor.io/wiki/eco/pages#custom-gui-slots
+  custom-slots: [ ]
+
+
+tracks-gui:
+  # One page per group, listing its tracks.
+  # %group% is the group's name.
+  title: "&8%group% (%page%/%max_page%)"
+  rows: 6
+
+  page-change-sound:
+    enabled: true
+    sound: ui.button.click
+    pitch: 1.0
+    volume: 1.0
+
+  mask:
+    materials:
+      - black_stained_glass_pane
+    pattern:
+      - "111111111"
+      - "100000001"
+      - "100000001"
+      - "100000001"
+      - "100000001"
+      - "111111111"
+
+  # The slots tracks fill, in order, when a track has no gui.position of its own.
+  # Use 1-9 and then a-z: a goes after 9. More tracks than slots go on to the next page.
+  track-slots:
+    pattern:
+      - "000000000"
+      - "012345670"
+      - "089abcde0"
+      - "0fghijkl0"
+      - "0mnopqrs0"
+      - "000000000"
+
+  track-icon:
+    name: "%track%"
+    lore:
+      - "%gui_lore%"
+      - "&f"
+      - "&fTier: &e%tier%&7/&e%max_tier%"
+      - "&fLevel XP: &e%xp_earned%&7/&e%xp_total%"
+    line-wrap: 32
+
+  # Shown for a track with hide-before-tier-1: true that the player has not started.
+  hidden-track-icon:
+    item: gray_dye
+    name: "&8???"
+    lore:
+      - "&7Keep playing to discover this track."
+
+  back:
+    item: arrow
+    name: "&eGo Back"
+    location:
+      row: 6
+      column: 1
+    locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+  prev-page:
+    item: arrow name:"&fPrevious Page"
+    item-inactive: gray_stained_glass_pane name:"&7Previous Page"
+    location:
+      row: 6
+      column: 4
+    locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+  next-page:
+    item: arrow name:"&fNext Page"
+    item-inactive: gray_stained_glass_pane name:"&7Next Page"
+    location:
+      row: 6
+      column: 6
+    locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+  close:
+    enabled: true
+    item: barrier
+    name: "&cClose"
+    location:
+      row: 6
+      column: 5
+    locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+  # Custom GUI slots; see here for a how-to: https://hub.auxilor.io/wiki/eco/pages#custom-gui-slots
+  custom-slots: [ ]
+
+
+levels:
+  prevent-levelling-while-afk: true # If the player is AFK then counted tracks and give_level_xp don't count
+
+  # How often (in seconds) every online player's read tracks are read again,
+  # on top of their update-triggers and joining.
+  read-interval: 300
+
+  # Ways to tell the player about level xp gain
+  gain-xp:
+    action-bar:
+      # If the action bar should be used
+      enabled: true
+      # The actionbar message that should be sent
+      message: "&6Level %level% &8| &9(%current_xp%/%required_xp%) &e+%gained_xp% Level XP"
+    sound:
+      # If a sound should be played
+      enabled: false
+      # The sound that should be played
+      sound: entity_experience_orb_pickup
+      # Pitch between 0.5 and 2
+      pitch: 2
+      # The volume
+      volume: 0.1
+
+  level-up:
+    message:
+      enabled: true
+      message:
+        - "&f"
+        - " &6You levelled up to &eLevel %level%&6!"
+        - "&f"
+        - " &6&lREWARDS:"
+        - "%rewards%"
+        - "&f"
+      # When several levels are gained at once (first join, new tracks added),
+      # this one summary is sent instead of a message for every level.
+      catch-up-message:
+        - "&f"
+        - " &6Your progress was counted: &eLevel %previous_level% &8» &eLevel %level%"
+        - "&f"
+    title:
+      enabled: false
+
+      # Durations are in seconds
+      fade-in: 0.5
+      stay: 2
+      fade-out: 0.5
+
+      title: "&6Level Up!"
+      subtitle: "&e%previous_level% &8» &e%level%"
+    sound:
+      # If a sound should be played
+      enabled: true
+      # The sound that should be played
+      sound: entity_player_levelup
+      # Pitch between 0.5 and 2
+      pitch: 1.3
+      # The volume
+      volume: 1.0

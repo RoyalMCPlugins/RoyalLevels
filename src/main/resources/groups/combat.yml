@@ -1,0 +1,12 @@
+name: "&cCombat"
+gui:
+  icon: iron_sword
+  position:
+    row: 3
+    column: 7
+  lore:
+    - "&7Defeat monsters and bosses."
+    - ""
+    - "&fLevel XP: &e%xp_earned%&7/&e%xp_total%"
+    - ""
+    - "&8Click to view tracks"
