@@ -1,5 +1,6 @@
 package com.mystipixel.royallevels.commands
 
+import com.mystipixel.royallevels.hooks.Boards
 import com.mystipixel.royallevels.level.LevelService
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
@@ -18,6 +19,7 @@ import org.bukkit.util.StringUtil
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
 
 private val levels get() = plugin
 
@@ -205,22 +207,41 @@ object CommandRoyalLevels : PluginCommand(
                 }
             }
 
-            // rows are written every 30 seconds; queue them now so the season uses current XP
+            // rows are written every leaderboard update-interval; queue them now so the season uses current XP
             LevelService.flushAll()
-            executor.submit<Season?>("season $action", Callable { work() }).whenComplete { season: Season?, error: Throwable? ->
-                Bukkit.getScheduler().runTask(levels, Runnable {
-                    when {
-                        error != null -> {
-                            levels.logger.warning("Season command failed: ${error.message}")
-                            sender.sendMessage(message("storage-error"))
-                        }
-                        season == null -> sender.sendMessage(message("no-season"))
-                        action == "start" -> sender.sendMessage(message("season-started", "%season%" to season.name()))
-                        action == "end" -> sender.sendMessage(message("season-ended", "%season%" to season.name()))
-                        else -> sender.sendMessage(message("season-info", "%season%" to season.name(),
-                            "%date%" to SimpleDateFormat("yyyy-MM-dd HH:mm").format(Date(season.startedAt()))))
+            val future = executor.submit<Season?>("season $action", Callable { work() })
+            val answer = { season: Season?, error: Throwable? ->
+                when {
+                    error != null -> {
+                        levels.logger.warning("Season command failed: ${error.message}")
+                        sender.sendMessage(message("storage-error"))
                     }
-                })
+                    season == null -> sender.sendMessage(message("no-season"))
+                    action == "start" -> {
+                        levels.logger.info("Season '${season.name()}' started by ${sender.name}.")
+                        sender.sendMessage(message("season-started", "%season%" to season.name()))
+                    }
+                    action == "end" -> {
+                        levels.logger.info("Season '${season.name()}' ended by ${sender.name}.")
+                        sender.sendMessage(message("season-ended", "%season%" to season.name()))
+                    }
+                    else -> sender.sendMessage(message("season-info", "%season%" to season.name(),
+                        "%date%" to SimpleDateFormat("yyyy-MM-dd HH:mm").format(Date(season.startedAt()))))
+                }
+                Boards.refreshAll()
+            }
+            if (sender is Player) {
+                future.whenComplete { season: Season?, error: Throwable? ->
+                    Bukkit.getScheduler().runTask(levels, Runnable { answer(season, error) })
+                }
+            } else {
+                // the console and RCON only show what is sent before the command returns, so wait for it
+                val result = try {
+                    future.get(10, TimeUnit.SECONDS) to null
+                } catch (e: Exception) {
+                    null to (e.cause ?: e)
+                }
+                answer(result.first, result.second)
             }
         }
 

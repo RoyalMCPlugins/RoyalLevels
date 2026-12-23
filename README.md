@@ -50,7 +50,7 @@ versions are checked every two seconds.
 `/level top [level|ironman|season] [page]`. The level board ranks each player's best profile, the Ironman
 board their best Ironman profile, and the season board the most level XP gained on one profile since
 `/royallevels season start <name>`. Seasons never touch levels or rewards. `storage` in `config.yml`
-selects SQLite (default) or MySQL.
+selects SQLite (default) or MySQL. Boards update every `leaderboard.update-interval` seconds (10 by default).
 
 ## Commands
 

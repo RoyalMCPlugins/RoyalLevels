@@ -31,6 +31,10 @@ leaderboard:
   # You can disable the top leaderboard if you don't want it
   enabled: true
 
+  # How often, in seconds, changed levels are written to the leaderboard table
+  # and the leaderboards re-sorted.
+  update-interval: 10
+
   # Leaderboard refresh timing, entry caps, and rank display are configured
   # server-wide in eco's own config.yml, under the leaderboards: section.
 

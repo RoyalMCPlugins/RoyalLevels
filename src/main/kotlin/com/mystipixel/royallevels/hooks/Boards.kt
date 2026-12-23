@@ -67,6 +67,29 @@ object Boards {
 
     fun rank(uuid: UUID): Int? = level?.getPosition(uuid)
 
+    // eco only re-reads boards on its reconcile-interval (an hour by default) because they are fed from
+    // RoyalLevels' own table, not eco data, so a write here marks them and the refresh task picks it up
+    @Volatile
+    private var changed = false
+
+    /** Called on the database thread after a leaderboard row was written or deleted. */
+    fun markChanged() {
+        changed = true
+    }
+
+    /** Refreshes the boards if a row changed since the last refresh. */
+    fun refreshIfChanged() {
+        if (!changed) return
+        changed = false
+        refreshAll()
+    }
+
+    fun refreshAll() {
+        level?.refresh()
+        ironman?.refresh()
+        season?.refresh()
+    }
+
     private fun safely(read: () -> Map<UUID, Double>): Map<UUID, Double> = try {
         read()
     } catch (e: SQLException) {

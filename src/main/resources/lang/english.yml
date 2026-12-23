@@ -26,6 +26,7 @@ messages:
 line-wrap-color: "&8"
 
 top-line-format: "%rank%. %player% - Level %level%"
+season-top-line-format: "%rank%. %player% - %xp% XP"
 top:
   empty-position: "&cN/A"
   format:

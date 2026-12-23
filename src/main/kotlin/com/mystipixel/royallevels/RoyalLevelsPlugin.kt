@@ -17,6 +17,7 @@ import com.mystipixel.royallevels.rewards.RewardLayer
 import com.mystipixel.royallevels.rewards.Rewards
 import com.mystipixel.royallevels.storage.Database
 import com.mystipixel.royallevels.storage.Store
+import com.mystipixel.royallevels.tracks.OwnerCounting
 import com.mystipixel.royallevels.tracks.Tracks
 import com.willfp.eco.core.command.impl.PluginCommand
 import com.willfp.libreforge.loader.LibreforgePlugin
@@ -102,8 +103,9 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
         CommandRoyalLevels
     )
 
-    // the libreforge elements register their own listeners
+    // the libreforge elements register their own listeners; OwnerCounting counts triggers dispatched on minions
     override fun loadListeners(): List<Listener> = listOf(
-        LevelService
+        LevelService,
+        OwnerCounting
     )
 }

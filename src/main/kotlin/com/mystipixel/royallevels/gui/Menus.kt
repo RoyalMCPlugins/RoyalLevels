@@ -228,7 +228,7 @@ object Menus {
 
         // the level being worked on is "in progress", not the level already reached
         override fun getLevelState(player: Player, level: Int): LevelState =
-            LevelState.of(level, LevelService.level(player) + 1)
+            LevelState.of(level, LevelService.level(player))
     }
 
     // ---- one menu per group (tracks-gui) ----
@@ -288,10 +288,10 @@ object Menus {
 
             maxPages(maxPage)
 
-            setMask(config, "tracks-gui")
-
+            // a page covers every slot of the layers under it, so the background and custom slots go on
+            // each page, and the buttons sit on the top layer above the pages
             addComponent(
-                ConfigButton(config.getSubsection("tracks-gui.back"), defaultItem = "arrow") { player, _, _, _ ->
+                ConfigButton(config.getSubsection("tracks-gui.back"), defaultItem = "arrow", layer = MenuLayer.TOP) { player, _, _, _ ->
                     openMain(player)
                 }
             )
@@ -299,18 +299,18 @@ object Menus {
             addPageChanger(config, "tracks-gui.prev-page", PageChanger.Direction.BACKWARDS, sound)
             addPageChanger(config, "tracks-gui.next-page", PageChanger.Direction.FORWARDS, sound)
 
-            addComponent(closeButton(config.getSubsection("tracks-gui.close")))
+            addComponent(closeButton(config.getSubsection("tracks-gui.close"), layer = MenuLayer.TOP))
 
             for (page in 1..maxPage) {
-                val slots = pages[page] ?: continue
+                val slots = pages[page].orEmpty()
                 addPage(page) {
+                    setMask(config, "tracks-gui")
+                    addCustomSlots(config, "tracks-gui")
                     for ((position, track) in slots) {
                         setSlot(position.first, position.second, trackSlot(track))
                     }
                 }
             }
-
-            addCustomSlots(config, "tracks-gui")
         }
     }
 

@@ -21,6 +21,7 @@ import com.willfp.libreforge.ViolationContext
 import com.willfp.libreforge.conditions.ConditionList
 import com.willfp.libreforge.conditions.Conditions
 import com.willfp.libreforge.counters.Accumulator
+import com.willfp.libreforge.triggers.DispatchedTrigger
 import com.willfp.libreforge.counters.Counter
 import com.willfp.libreforge.counters.Counters
 import com.willfp.libreforge.effects.Chain
@@ -199,6 +200,37 @@ class Track(
         for (counter in updateCounters) {
             counter.unbind()
         }
+    }
+
+    /**
+     * libreforge counters only count triggers dispatched on a player. Some triggers, such as EcoMinions'
+     * minion_upgrade, are dispatched on something else (the minion) and name the player in the trigger
+     * data instead; [OwnerCounting] hands those here, with the dispatch moved onto that player.
+     */
+    fun acceptOwnerDispatch(dispatch: DispatchedTrigger, player: Player) {
+        for (counter in countMethods) {
+            if (counter.trigger != dispatch.trigger) continue
+            count(counter, dispatch, player)?.let { LevelService.countTrack(player, this, it) }
+        }
+        for (counter in updateCounters) {
+            if (counter.trigger != dispatch.trigger) continue
+            if (count(counter, dispatch, player) != null) LevelService.readSoon(player, this)
+        }
+    }
+
+    private fun count(counter: Counter, dispatch: DispatchedTrigger, player: Player): Double? {
+        if (!counter.filters.isMet(dispatch.data)) return null
+        if (!counter.conditions.areMetAndTrigger(dispatch)) return null
+        val (argumentsMet, met, notMet) = counter.arguments.checkMet(counter, dispatch)
+        if (!argumentsMet) {
+            notMet.forEach { it.ifNotMet(counter, dispatch) }
+            return null
+        }
+        met.forEach { it.ifMet(counter, dispatch) }
+        val context = placeholderContext(player = player, injectable = counter.config)
+        counter.valueExpression?.let { return evaluateExpression(it, context) }
+        counter.multiplierExpression?.let { return dispatch.data.value * evaluateExpression(it, context) }
+        return dispatch.data.value
     }
 
     fun tierOf(value: Double): Int = ladder.tierFor(value)

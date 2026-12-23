@@ -101,11 +101,15 @@ object CommandLevel : PluginCommand(
             val lines = mutableListOf<String>()
             for (position in (offset + 1)..(offset + 10)) {
                 val entry = board.getTop(position) ?: continue
-                val shown = if (id == "season") entry.value.pretty()
-                else LevelSettings.snapshot.table.progress(entry.value).level().toString()
-                lines += plugin.langYml.getString("top-line-format")
+                // the season board ranks level XP gained, not a level
+                lines += if (id == "season") {
+                    plugin.langYml.getString("season-top-line-format")
+                        .replace("%xp%", entry.value.pretty())
+                } else {
+                    plugin.langYml.getString("top-line-format")
+                        .replace("%level%", LevelSettings.snapshot.table.progress(entry.value).level().toString())
+                }
                     .replace("%rank%", entry.position.toString())
-                    .replace("%level%", shown)
                     .replace("%player%", entry.player.savedDisplayName)
             }
             if (lines.isEmpty()) {

@@ -1,5 +1,6 @@
 package com.mystipixel.royallevels.tracks
 
+import com.mystipixel.royallevels.keepLastGoodOnBrokenYaml
 import com.willfp.eco.core.config.interfaces.Config
 import com.willfp.libreforge.loader.LibreforgePlugin
 import com.willfp.libreforge.loader.configs.RegistrableCategory
@@ -19,12 +20,17 @@ object Tracks : RegistrableCategory<Track>("track", "tracks") {
 
     private var previous: Map<String, Track> = emptyMap()
 
+    private var frozen = false
+
     override fun clear(plugin: LibreforgePlugin) {
+        frozen = keepLastGoodOnBrokenYaml(plugin, directory)
+        if (frozen) return
         previous = registry.values().associateBy { it.id }
         registry.clear()
     }
 
     override fun acceptConfig(plugin: LibreforgePlugin, id: String, config: Config) {
+        if (frozen) return
         val old = previous[id]
         val track = try {
             Track(id, config)

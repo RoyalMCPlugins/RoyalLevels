@@ -6,6 +6,7 @@ import com.mystipixel.royallevels.api.event.PlayerLevelXpGainEvent
 import com.mystipixel.royallevels.api.event.PlayerTrackTierUpEvent
 import com.mystipixel.royallevels.core.LevelData
 import com.mystipixel.royallevels.core.Numbers
+import com.mystipixel.royallevels.hooks.Boards
 import com.mystipixel.royallevels.hooks.ProfileHook
 import com.mystipixel.royallevels.libreforge.Elements
 import com.mystipixel.royallevels.plugin
@@ -112,6 +113,7 @@ object LevelService : Listener {
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("delete profile") {
             store.database().tx().inTransaction { tx -> store.deleteProfile(tx, profileKey) }
+            Boards.markChanged()
         }
     }
 
@@ -368,6 +370,7 @@ object LevelService : Listener {
         if (store != null && key != null) {
             plugin.dbExecutor()?.submit("reset profile") {
                 store.database().tx().inTransaction { tx -> store.deleteProfile(tx, player.uniqueId, key) }
+                Boards.markChanged()
             }
         }
         readAll(player, session)
@@ -738,11 +741,15 @@ object LevelService : Listener {
                 }
             }
         }
-        plugin.scheduler.global().runTimer(600, 600) {
+        // leaderboard rows: written when they changed, then the boards re-sort from the table
+        val boardInterval = plugin.configYml.getInt("leaderboard.update-interval").coerceAtLeast(5) * 20L
+        plugin.scheduler.global().runTimer(boardInterval, boardInterval) {
             for (player in Bukkit.getOnlinePlayers()) {
                 val session = sessions[player.uniqueId] ?: continue
                 flushRow(player, session)
             }
+            // queued behind the writes, so the boards re-read once they are in
+            plugin.dbExecutor()?.submit("refresh leaderboards") { Boards.refreshIfChanged() }
         }
     }
 
@@ -772,6 +779,7 @@ object LevelService : Listener {
             session.data!!.level(), session.totalXp)
         plugin.dbExecutor()?.submit("save profile") {
             store.database().tx().inTransaction { tx -> store.saveProfile(tx, row) }
+            Boards.markChanged()
         }
     }
 }
