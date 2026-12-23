@@ -1,6 +1,8 @@
 package com.mystipixel.royallevels.tracks
 
-import com.mystipixel.royallevels.keepLastGoodOnBrokenYaml
+import com.mystipixel.royallevels.SelfLoading
+import com.mystipixel.royallevels.loadAroundBrokenYaml
+import com.mystipixel.royallevels.loadLaterCategories
 import com.willfp.eco.core.config.interfaces.Config
 import com.willfp.libreforge.loader.LibreforgePlugin
 import com.willfp.libreforge.loader.configs.RegistrableCategory
@@ -9,7 +11,7 @@ import com.willfp.libreforge.loader.configs.RegistrableCategory
  * tracks/<id>.yml. A file that fails to load, or loses a count method, trigger or condition that
  * libreforge could not read, keeps its last good version until it is fixed.
  */
-object Tracks : RegistrableCategory<Track>("track", "tracks") {
+object Tracks : RegistrableCategory<Track>("track", "tracks"), SelfLoading {
     override val supportsSharing = false
 
     /** Placeholder ids the plugin uses itself; a track with one of these ids gets no placeholders. */
@@ -23,14 +25,29 @@ object Tracks : RegistrableCategory<Track>("track", "tracks") {
     private var frozen = false
 
     override fun clear(plugin: LibreforgePlugin) {
-        frozen = keepLastGoodOnBrokenYaml(plugin, directory)
-        if (frozen) return
+        if (selfLoad(plugin, force = false)) {
+            loadLaterCategories(plugin, this)
+        }
+    }
+
+    // a file that is not valid YAML stops libreforge reading the folder, so the rest load here
+    override fun selfLoad(owner: LibreforgePlugin, force: Boolean): Boolean {
+        frozen = false
         previous = registry.values().associateBy { it.id }
         registry.clear()
+        frozen = loadAroundBrokenYaml(owner, directory,
+            accept = { id, config -> load(owner, id, config) },
+            keep = { id -> previous[id]?.let { registry.register(it) } },
+            force = force)
+        return frozen
     }
 
     override fun acceptConfig(plugin: LibreforgePlugin, id: String, config: Config) {
         if (frozen) return
+        load(plugin, id, config)
+    }
+
+    private fun load(plugin: LibreforgePlugin, id: String, config: Config) {
         val old = previous[id]
         val track = try {
             Track(id, config)
