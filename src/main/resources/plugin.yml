@@ -1,0 +1,93 @@
+name: ${pluginName}
+version: ${version}
+main: com.mystipixel.royallevels.RoyalLevelsPlugin
+api-version: '26.2'
+author: joogiebear
+description: One overall level for everything a player has done.
+libraries:
+  - org.xerial:sqlite-jdbc:3.53.4.0
+  - com.zaxxer:HikariCP:7.1.0
+  - com.mysql:mysql-connector-j:26.7.0
+depend:
+  - eco
+softdepend:
+  - libreforge
+  - PlaceholderAPI
+  - RoyalSkyblock
+  - EcoSkills
+  - EcoCollections
+  - EcoMobs
+  - EcoMinions
+  - EcoPets
+  - EcoJobs
+commands:
+  level:
+    description: Open the level menu.
+    usage: /level [player|top]
+    aliases: [levels]
+    permission: royallevels.command.level
+  royallevels:
+    description: Base command.
+    aliases: [rlevels]
+    permission: royallevels.command.royallevels
+
+permissions:
+  royallevels.*:
+    description: All RoyalLevels permissions
+    default: op
+    children:
+      royallevels.command.*: true
+
+  royallevels.command.*:
+    description: All RoyalLevels commands
+    default: op
+    children:
+      royallevels.command.level: true
+      royallevels.command.level.others: true
+      royallevels.command.top: true
+      royallevels.command.royallevels: true
+      royallevels.command.give: true
+      royallevels.command.set: true
+      royallevels.command.settrack: true
+      royallevels.command.givetrack: true
+      royallevels.command.recalc: true
+      royallevels.command.reset: true
+      royallevels.command.season: true
+      royallevels.command.reload: true
+
+  royallevels.command.level:
+    description: Allows the use of /level.
+    default: true
+  royallevels.command.level.others:
+    description: Allows the use of /level <player>.
+    default: true
+  royallevels.command.top:
+    description: Allows the use of /level top.
+    default: true
+  royallevels.command.royallevels:
+    description: Allows the use of /royallevels.
+    default: op
+  royallevels.command.give:
+    description: Allows the use of /royallevels give.
+    default: op
+  royallevels.command.set:
+    description: Allows the use of /royallevels set.
+    default: op
+  royallevels.command.settrack:
+    description: Allows the use of /royallevels settrack.
+    default: op
+  royallevels.command.givetrack:
+    description: Allows the use of /royallevels givetrack.
+    default: op
+  royallevels.command.recalc:
+    description: Allows the use of /royallevels recalc.
+    default: op
+  royallevels.command.reset:
+    description: Allows the use of /royallevels reset.
+    default: op
+  royallevels.command.season:
+    description: Allows the use of /royallevels season.
+    default: op
+  royallevels.command.reload:
+    description: Allows reloading RoyalLevels.
+    default: op

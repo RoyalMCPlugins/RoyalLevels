@@ -1,0 +1,12 @@
+name: "&dProgress"
+gui:
+  icon: experience_bottle
+  position:
+    row: 4
+    column: 6
+  lore:
+    - "&7Everything else you have done."
+    - ""
+    - "&fLevel XP: &e%xp_earned%&7/&e%xp_total%"
+    - ""
+    - "&8Click to view tracks"

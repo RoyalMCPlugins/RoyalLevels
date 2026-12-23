@@ -1,0 +1,34 @@
+name: "&eWheat Collection"
+group: collections
+
+description:
+  - "&7Collect wheat to progress."
+  - "&7Tier: &e%tier%&7/&e%max_tier%"
+  - "&7Level XP earned: &e%xp_earned%&7/&e%xp_total%"
+
+gui:
+  icon: wheat
+  lore:
+    - "%description%"
+
+value: "%ecocollections_wheat%"
+update-triggers:
+  - tier_up_collection
+
+tier-formula: "%tier%"
+max-tier: 9
+
+tier-xp:
+  - 4
+  - 4
+  - 6
+  - 6
+  - 8
+  - 8
+  - 10
+  - 12
+  - 15
+
+tier-up-effects: [ ]
+completion-effects: [ ]
+conditions: [ ]

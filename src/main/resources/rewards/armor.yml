@@ -1,0 +1,10 @@
+name: "&7🛡 Armor"
+placeholder: "%level%"
+description: "&a+%placeholder% &7armor"
+
+effects:
+  - id: armor
+    args:
+      points: "%level%"
+
+conditions: [ ]

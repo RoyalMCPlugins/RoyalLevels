@@ -1,0 +1,12 @@
+name: "&bMinions"
+gui:
+  icon: player_head
+  position:
+    row: 4
+    column: 4
+  lore:
+    - "&7Unlock new minion tiers."
+    - ""
+    - "&fLevel XP: &e%xp_earned%&7/&e%xp_total%"
+    - ""
+    - "&8Click to view tracks"

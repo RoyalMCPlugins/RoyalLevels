@@ -1,0 +1,42 @@
+name: "&2Zombie Slayer"
+group: combat
+hide-before-tier-1: true
+
+description:
+  - "&7Slay zombies to progress."
+  - "&7Kills: &e%value%&7/&e%next_required%"
+  - "&7Level XP earned: &e%xp_earned%&7/&e%xp_total%"
+
+gui:
+  icon: zombie_head
+  lore:
+    - "%description%"
+
+count-methods:
+  - trigger: kill
+    value: 1
+    filters:
+      entities:
+        - zombie
+
+tier-requirements:
+  - 10
+  - 50
+  - 250
+  - 1000
+
+tier-xp:
+  - 5
+  - 10
+  - 15
+  - 25
+
+tier-up-effects:
+  - tier: all
+    effects:
+      - id: send_message
+        args:
+          message: "&2Zombie Slayer %tier% &8» &f+%tier_xp% Level XP"
+
+completion-effects: [ ]
+conditions: [ ]

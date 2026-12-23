@@ -1,0 +1,26 @@
+# The ID of the reward is the name of the .yml file,
+# for example health.yml has the ID of health
+# You can place rewards anywhere in this folder,
+# including in subfolders if you want to organize your reward configs
+# _example.yml is not loaded.
+
+# A reward is given through rewards: in config.yml. Its level is worked out
+# from the player's level every time, so editing this file corrects every
+# player on reload. Coins, items and commands go in level-up-effects in
+# config.yml instead, since those must only run once.
+
+name: "&c❤ Health" # The name of the reward, shown to players
+placeholder: "%level% * 0.5" # The placeholder to be shown in the description, you can use expressions - eg %level% * 2
+description: "&a+%placeholder% &7hearts" # The description to be shown in lore and messages
+
+# The effects of the reward (i.e. the functionality)
+# See here: https://hub.auxilor.io/wiki/libreforge/configuring-an-effect
+# Use %level% as a placeholder for the reward level
+effects:
+  - id: bonus_health
+    args:
+      health: "%level%"
+
+# The conditions required for the reward to activate,
+# you can use %level% as a placeholder here too
+conditions: [ ]

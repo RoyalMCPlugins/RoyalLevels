@@ -1,0 +1,95 @@
+# RoyalLevels
+
+One overall level for Paper servers running eco. Players earn level XP once for each milestone they reach
+anywhere on the server (a skill level, a collection tier, a minion tier, anything with a placeholder or a
+libreforge trigger), and the level pays rewards the same way an EcoSkills skill does.
+
+Requires eco (libreforge is bundled). Works on its own, and reaches further with PlaceholderAPI, the Eco
+plugins and RoyalSkyblock (one level per profile).
+
+## How it works
+
+- A **track** is one number the plugin watches for each player, split into tiers. Each tier pays level XP
+  once. The file is shaped like an EcoCollections collection, plus `value` or `count-methods`, and `tier-xp`.
+- RoyalLevels stores only the **highest value** each player reached on each track. XP and level are worked
+  out from the config, so a tier is never paid twice, losing progress never costs XP, and a changed
+  `tier-xp` or a new track is right for everyone on their next join or `/royallevels reload`.
+- **Read tracks** (`value: "%ecoskills_mining%"`) work with any placeholder and backfill: a player who
+  already has the progress gets the XP on their first join, with one catch-up line instead of a message per
+  tier. They are read on join, every `levels.read-interval` seconds and one tick after any `update-triggers`.
+  A reading that is not a plain number is ignored.
+- **Counted tracks** (`count-methods:`) count libreforge triggers, like EcoSkills `xp-gain-methods`. They
+  only know what happened while the plugin was installed. `count-type: highest` keeps the highest single
+  count instead of the sum, for triggers whose value is already a tier.
+- Bonus XP from the `give_level_xp` effect, the API or `/royallevels give` is stored on its own.
+- The level comes from `xp-formula` or `xp-requirements` in `config.yml`, exactly as in an EcoSkills skill.
+  With `keep-level-on-xp-loss: true` (the default) a level never goes down.
+
+## Files
+
+| File | Shaped like | Holds |
+|---|---|---|
+| `config.yml` | an EcoSkills skill | curve, `rewards`, `level-up-effects`, `placeholders`, `reward-messages`, menus, messages |
+| `tracks/<id>.yml` | an EcoCollections collection | `value` or `count-methods`, tiers, `tier-xp`, `tier-up-effects` |
+| `groups/<id>.yml` | an EcoCollections group | the pages of the level menu |
+| `rewards/<id>.yml` | an EcoSkills effect | permanent libreforge effects scaled by `%level%` |
+| `lang/english.yml` | eco language file | command messages, leaderboard text |
+
+Every folder has an `_example.yml` with every option explained. The id is the file name. Subfolders are fine.
+
+## RoyalSkyblock profiles
+
+With RoyalSkyblock installed, every profile has its own level, stored in eco player data, which RoyalSkyblock
+already keeps per profile. Level-up effects run once per player across all profiles when
+`level-up-effects-per-player: true`, so a second profile cannot farm the same coins. RoyalSkyblock 2026.51 or
+newer makes profile switches take effect at once and removes deleted profiles from the leaderboard; older
+versions are checked every two seconds.
+
+## Leaderboards and seasons
+
+`/level top [level|ironman|season] [page]`. The level board ranks each player's best profile, the Ironman
+board their best Ironman profile, and the season board the most level XP gained on one profile since
+`/royallevels season start <name>`. Seasons never touch levels or rewards. `storage` in `config.yml`
+selects SQLite (default) or MySQL. Boards update every `leaderboard.update-interval` seconds (10 by default).
+
+## Commands
+
+| Command | Permission | |
+|---|---|---|
+| `/level` | `royallevels.command.level` | open the level menu |
+| `/level <player>` | `royallevels.command.level.others` | someone's level |
+| `/level top ...` | `royallevels.command.top` | leaderboards |
+| `/royallevels give <player> <xp>` | `royallevels.command.give` | bonus level XP |
+| `/royallevels set <player> <level>` | `royallevels.command.set` | set the level |
+| `/royallevels settrack <player> <track> <value>` | `royallevels.command.settrack` | repair a track value |
+| `/royallevels givetrack <player> <track> [amount]` | `royallevels.command.givetrack` | add to a counted track (command-only sources) |
+| `/royallevels recalc [player\|all]` | `royallevels.command.recalc` | read every track again |
+| `/royallevels reset <player>` | `royallevels.command.reset` | start the current profile over |
+| `/royallevels season start <name>\|end\|info` | `royallevels.command.season` | seasons |
+| `/royallevels reload` | `royallevels.command.reload` | reload |
+
+## libreforge
+
+- Triggers: `gain_level_xp` (value = XP), `level_up_overall` (value = level), `tier_up_track`
+  (text = track id, value = tier)
+- Conditions: `has_overall_level`, `below_overall_level`, `has_track_tier`
+- Effects: `give_level_xp`, `give_track_progress`, `level_xp_multiplier` (only on `give_level_xp`, never
+  on tier XP)
+
+## Placeholders
+
+`%royallevels_level%`, `_level_numeral`, `_current_xp`, `_required_xp`, `_total_xp`, `_bonus_xp`,
+`_percent`, `_prefix`, `_rank`, `_max_level`; per track `%royallevels_<track>%` (tier), `_numeral`,
+`_value`, `_xp`, `_max_tier`, `_name`; per reward `%royallevels_<reward>%`, `_numeral`, `_name`,
+`_description`; boards `%royallevels_top_<n>_name%`, `_top_<n>_level`, `%royallevels_ironman_top_<n>_name%`,
+`%royallevels_season_top_<n>_name%`, `%royallevels_season_rank%`.
+
+## API
+
+`com.mystipixel.royallevels.api.RoyalLevelsApi` (static, JDK types only, so it can be called by reflection):
+`getLevel`, `getTotalXp`, `getTrackTier`, `giveLevelXp`. Events: `PlayerLevelXpGainEvent` (cancellable),
+`PlayerLevelUpEvent`, `PlayerTrackTierUpEvent`.
+
+## License
+
+MIT
