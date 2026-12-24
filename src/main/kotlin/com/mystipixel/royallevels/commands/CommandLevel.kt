@@ -6,6 +6,8 @@ import com.mystipixel.royallevels.level.LevelService
 import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
+import com.mystipixel.royallevels.seasons.Seasons
+import com.mystipixel.royallevels.storage.Season
 import com.willfp.eco.core.command.impl.PluginCommand
 import com.willfp.eco.core.command.impl.Subcommand
 import com.willfp.eco.core.leaderboard.Leaderboards
@@ -17,6 +19,7 @@ import org.bukkit.Bukkit
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import org.bukkit.util.StringUtil
+import java.util.concurrent.Callable
 
 /** /level opens the menu, /level <player> shows someone's level, /level top shows a leaderboard. */
 object CommandLevel : PluginCommand(
@@ -71,6 +74,7 @@ object CommandLevel : PluginCommand(
     override fun getAliases(): List<String> = listOf("levels")
 
     private val BOARDS = listOf("level", "ironman", "season")
+    private const val MAX_PAGE = 100_000
 
     object CommandTop : Subcommand(
         plugin,
@@ -80,8 +84,20 @@ object CommandLevel : PluginCommand(
     ) {
         override fun onExecute(sender: CommandSender, args: List<String>) {
             val boardId = args.getOrNull(0)?.lowercase()?.takeIf { it in BOARDS }
-            val pageArg = args.getOrNull(if (boardId == null) 0 else 1)
-            val page = pageArg?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val rest = if (boardId == null) args else args.drop(1)
+            if (boardId == "season" && rest.isNotEmpty()) {
+                val past = pastSeason(rest)
+                if (past != null) {
+                    showPast(sender, past.first, past.second)
+                    return
+                }
+                if (rest[0].toIntOrNull() == null) {
+                    sender.sendMessage(plugin.langYml.getMessage("invalid-season"))
+                    return
+                }
+            }
+            val pageArg = rest.getOrNull(0)
+            val page = pageArg?.toIntOrNull()?.coerceIn(1, MAX_PAGE) ?: 1
             if (pageArg != null && pageArg.toIntOrNull() == null) {
                 sender.sendMessage(plugin.langYml.getMessage("invalid-command"))
                 return
@@ -113,6 +129,42 @@ object CommandLevel : PluginCommand(
                     .replace("%rank%", entry.position.toString())
                     .replace("%player%", entry.player.savedDisplayName)
             }
+            send(sender, id, lines)
+        }
+
+        /** The ended season named by the arguments, and the page after its name. The newest one of that name. */
+        private fun pastSeason(args: List<String>): Pair<Season, Int>? {
+            fun find(words: List<String>) = Seasons.known.firstOrNull {
+                !it.active() && it.name().equals(words.joinToString(" "), ignoreCase = true)
+            }
+            find(args)?.let { return it to 1 }
+            val page = args.last().toIntOrNull() ?: return null
+            return find(args.dropLast(1))?.let { it to page.coerceIn(1, MAX_PAGE) }
+        }
+
+        /** The final standings, which stay as they were when the season ended. */
+        private fun showPast(sender: CommandSender, season: Season, page: Int) {
+            val store = levels.store() ?: return
+            val executor = levels.dbExecutor() ?: return
+            answerLater(sender, executor.submit("season standings", Callable {
+                store.database().tx().inTransaction { tx -> store.results(tx, season, (page - 1) * 10, 10) }
+            })) { results, error ->
+                if (results == null) {
+                    plugin.logger.warning("Could not read the standings of '${season.name()}': ${error?.message}")
+                    sender.sendMessage(plugin.langYml.getMessage("storage-error"))
+                    return@answerLater
+                }
+                send(sender, "season", results.map {
+                    plugin.langYml.getString("season-top-line-format")
+                        .replace("%xp%", it.xp().pretty())
+                        .replace("%rank%", it.position().toString())
+                        .replace("%player%", it.name())
+                }, season.name())
+            }
+        }
+
+        private fun send(sender: CommandSender, board: String, found: List<String>, season: String? = null) {
+            val lines = found.toMutableList()
             if (lines.isEmpty()) {
                 lines += Leaderboards.getNoRecordsMessage(plugin)
             }
@@ -123,7 +175,7 @@ object CommandLevel : PluginCommand(
                 messages.removeAt(index)
                 messages.addAll(index, lines)
             }
-            val boardName = plugin.langYml.getString("top.boards.$id")
+            val boardName = season ?: plugin.langYml.getString("top.boards.$board")
             for (message in messages) {
                 sender.sendMessage(
                     message.replace("%board%", boardName)
@@ -134,7 +186,11 @@ object CommandLevel : PluginCommand(
 
         override fun tabComplete(sender: CommandSender, args: List<String>): List<String> = when (args.size) {
             1 -> StringUtil.copyPartialMatches(args[0], BOARDS + listOf("1", "2", "3"), mutableListOf())
-            2 -> StringUtil.copyPartialMatches(args[1], listOf("1", "2", "3"), mutableListOf())
+            2 -> StringUtil.copyPartialMatches(args[1], listOf("1", "2", "3") + if (args[0].equals("season", true)) {
+                Seasons.known.filter { !it.active() }.map { it.name() }
+            } else {
+                emptyList()
+            }, mutableListOf())
             else -> emptyList()
         }
     }

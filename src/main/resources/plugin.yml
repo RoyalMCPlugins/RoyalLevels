@@ -53,6 +53,8 @@ permissions:
       royallevels.command.recalc: true
       royallevels.command.reset: true
       royallevels.command.season: true
+      royallevels.command.inspect: true
+      royallevels.command.generate: true
       royallevels.command.reload: true
 
   royallevels.command.level:
@@ -87,6 +89,12 @@ permissions:
     default: op
   royallevels.command.season:
     description: Allows the use of /royallevels season.
+    default: op
+  royallevels.command.inspect:
+    description: Allows the use of /royallevels inspect.
+    default: op
+  royallevels.command.generate:
+    description: Allows the use of /royallevels generate.
     default: op
   royallevels.command.reload:
     description: Allows reloading RoyalLevels.

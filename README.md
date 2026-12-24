@@ -37,6 +37,25 @@ plugins and RoyalSkyblock (one level per profile).
 
 Every folder has an `_example.yml` with every option explained. The id is the file name. Subfolders are fine.
 
+## Ready-made tracks
+
+The tracks that come with the plugin are only examples. `/royallevels generate` writes the rest for you: one
+track for every EcoSkills skill, EcoCollections collection, EcoJobs job, EcoPets pet and EcoMinions minion tier on
+the server, and for the RoyalSkyblock island level, RoyalGarden, the bank (RoyalSkyblock or RoyalBank), RoyalSacks
+and RoyalContests. `/royallevels generate <source>` does one of them.
+
+- It never changes or replaces a file, and skips anything a track already watches, whatever that track is called.
+- `generate:` in `config.yml` sets the `tier-xp` it writes for each source.
+- Nothing counts until `/royallevels reload`, so you can look the files over and change them first. After that
+  everyone gets the XP for what they already have, and levels do not go back down.
+- EcoMinions has no placeholder for a minion's tier, so those tracks count from the moment they are loaded.
+- RoyalContests counts per player, so its tracks are left out on a server with RoyalSkyblock: every new profile
+  would be paid for contests of the past.
+
+If a track does not move, `/royallevels inspect <player> <track>` shows what its placeholder reads, the number
+RoyalLevels makes of it, what is stored and why it stays where it is. Without a track it lists the ones that
+cannot move.
+
 ## RoyalSkyblock profiles
 
 With RoyalSkyblock installed, every profile has its own level, stored in eco player data, which RoyalSkyblock
@@ -58,7 +77,15 @@ board their best Ironman profile, and the season board the most level XP gained 
 The season board only counts progress made while the season runs: XP from a new track's first reading, from a
 changed `tier-xp`, or from `/royallevels set` and `settrack` is left out. XP from `/royallevels give` does count,
 since other plugins use that command to hand out rewards. `storage` in `config.yml`
-selects SQLite (default) or MySQL. Boards update every `leaderboard.update-interval` seconds (10 by default).
+selects SQLite (default) or MySQL. When a season ends its standings are final and kept: `/level top season <name>`
+shows them, even after a profile is deleted. Only `/royallevels reset` takes a player out of them. Boards update every `leaderboard.update-interval` seconds (10 by default).
+
+`season-rewards` in `config.yml` lists effects for the final positions. A player gets the reward once, on the
+profile they placed with: at once if they are on it, otherwise when they next are. If that profile is gone, any
+profile will do. A season that ended while the list was empty pays nothing later.
+
+`seasons` in `config.yml` starts and ends seasons on set dates, in the server's time zone. Each one starts once, so
+a season you end by hand stays ended, and one that starts while another runs ends that one first.
 
 On MySQL 8 with a password user, `storage.mysql.properties` needs `allowPublicKeyRetrieval=true` (the default
 for new installs; an existing `config.yml` keeps its own value). If the database cannot be
@@ -79,7 +106,9 @@ reachable pays them.
 | `/royallevels givetrack <player> <track> [amount]` | `royallevels.command.givetrack` | add to a counted track (command-only sources) |
 | `/royallevels recalc [player\|all] [--lower]` | `royallevels.command.recalc` | read every track again; with `--lower`, also bring levels down to what the XP is worth (after a config mistake; online players only) |
 | `/royallevels reset <player>` | `royallevels.command.reset` | start the current profile over |
-| `/royallevels season start <name>\|end\|info` | `royallevels.command.season` | seasons |
+| `/royallevels season start <name>\|end\|info\|list` | `royallevels.command.season` | seasons |
+| `/royallevels inspect <player> [track]` | `royallevels.command.inspect` | why a track does not move |
+| `/royallevels generate [source\|all]` | `royallevels.command.generate` | write tracks for the other plugins |
 | `/royallevels reload` | `royallevels.command.reload` | reload |
 
 ## libreforge
@@ -96,7 +125,7 @@ reachable pays them.
 `_percent`, `_prefix`, `_rank`, `_max_level`; per track `%royallevels_<track>%` (tier), `_numeral`,
 `_value`, `_xp`, `_max_tier`, `_name`; per reward `%royallevels_<reward>%`, `_numeral`, `_name`,
 `_description`; boards `%royallevels_top_<n>_name%`, `_top_<n>_level`, `%royallevels_ironman_top_<n>_name%`,
-`%royallevels_season_top_<n>_name%`, `%royallevels_season_rank%`.
+`%royallevels_season_top_<n>_name%`, `%royallevels_season_name%`, `%royallevels_season_rank%`.
 
 ## API
 

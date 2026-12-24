@@ -17,6 +17,7 @@ import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.libreforge.Elements
 import com.mystipixel.royallevels.rewards.RewardLayer
 import com.mystipixel.royallevels.rewards.Rewards
+import com.mystipixel.royallevels.seasons.Seasons
 import com.mystipixel.royallevels.storage.Database
 import com.mystipixel.royallevels.storage.Store
 import com.mystipixel.royallevels.tracks.OwnerCounting
@@ -105,6 +106,7 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
         step("config.yml") { LevelSettings.reload() }
         step("the menus") { Menus.reload() }
         step("the leaderboards") { Boards.reload() }
+        step("the seasons") { Seasons.reload() }
         step("online players") { LevelService.onReload() }
     }
 
@@ -120,11 +122,13 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     override fun createTasks() {
         if (stopped) return
         LevelService.startTasks()
+        Seasons.startTasks()
     }
 
     override fun handleDisable() {
         RoyalLevelsApi.bind(null)
         LevelService.shutdown()
+        Seasons.shutdown()
         executor?.let {
             val report = it.shutdown(Duration.ofSeconds(10))
             if (!report.drained()) {

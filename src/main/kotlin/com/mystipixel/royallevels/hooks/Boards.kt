@@ -3,10 +3,12 @@ package com.mystipixel.royallevels.hooks
 import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
+import com.mystipixel.royallevels.seasons.Seasons
 import com.willfp.eco.core.leaderboard.Leaderboard
 import com.willfp.eco.core.leaderboard.Leaderboards
 import com.willfp.eco.core.leaderboard.registerStandardPlaceholders
 import com.willfp.eco.core.leaderboard.registerTopPlaceholders
+import com.willfp.eco.core.placeholder.PlayerlessPlaceholder
 import com.willfp.eco.util.formatEco
 import java.sql.SQLException
 import java.util.UUID
@@ -50,7 +52,7 @@ object Boards {
         season = Leaderboards.register(plugin, "season") {
             safely {
                 val current = store.seasonForBoard()
-                if (current == null) emptyMap() else store.seasonGains(current.id())
+                if (current == null) emptyMap() else store.seasonStandings(current)
             }
         }
 
@@ -63,6 +65,8 @@ object Boards {
         ironman?.registerStandardPlaceholders(plugin, "ironman", empty, toLevel)
         // %royallevels_season_top_<n>_name%, _value (level XP gained), %royallevels_season_rank%
         season?.registerStandardPlaceholders(plugin, "season", empty) { it.pretty() }
+        // %royallevels_season_name%: the season on that board
+        PlayerlessPlaceholder(plugin, "season_name") { Seasons.shown()?.name() ?: "" }.register()
     }
 
     fun rank(uuid: UUID): Int? = level?.getPosition(uuid)

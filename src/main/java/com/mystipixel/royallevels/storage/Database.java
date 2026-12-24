@@ -83,6 +83,24 @@ public final class Database implements AutoCloseable {
                 createV1(connection, dialect);
             }
         });
+        createSeasonResults();
+    }
+
+    /**
+     * The final standings of ended seasons. Added to the first schema without a new schema version, so going back
+     * to an older jar still opens the database.
+     */
+    private void createSeasonResults() throws SQLException {
+        tx.inTransaction(t -> {
+            try (Statement s = t.connection().createStatement()) {
+                // reward_state: 0 = nothing to give, 1 = waiting for the player, 2 = given
+                s.executeUpdate("CREATE TABLE IF NOT EXISTS " + t("season_results") + " ("
+                        + "season_id BIGINT NOT NULL, player_uuid CHAR(36) NOT NULL, profile_key VARCHAR(64) NOT NULL, "
+                        + "player_name VARCHAR(32) NOT NULL, position INT NOT NULL, xp DOUBLE NOT NULL, "
+                        + "reward_state INT NOT NULL DEFAULT 0, PRIMARY KEY (season_id, player_uuid))");
+            }
+            return null;
+        });
     }
 
     private void createV1(Connection connection, Dialect dialect) throws SQLException {
