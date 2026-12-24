@@ -24,7 +24,7 @@ storage:
     database: royallevels
     username: root
     password: ""
-    properties: "useSSL=false"
+    properties: "useSSL=false&allowPublicKeyRetrieval=true"
     pool-size: 4
 
 leaderboard:
@@ -87,6 +87,7 @@ rewards:
 # require: %level% = 20, or require: %level% < 50, etc.
 # If you want this to run every x levels, you can use
 # every: <levels>
+# which runs it on levels x, 2x, 3x and so on (every: 5 runs on 5, 10, 15...).
 # Each level's effects run once. A player who jumps several levels at once
 # (first join, a new track added) gets the effects of every level in between.
 level-up-effects:
@@ -99,6 +100,34 @@ level-up-effects:
 # Keep this on if any of them give something that can be traded,
 # or players could farm them by making new profiles.
 level-up-effects-per-player: true
+
+
+# Rewards for a season's final standings, given when it ends.
+# You specify a start and end position, which are inclusive, and the effects to run.
+# Without an end-position the entry is for everyone from start-position down.
+# %position%, %season% and %xp% (the level XP gained) can be used in the effects.
+# A player gets it on the profile they placed with: at once if they are on it, otherwise when they next are.
+
+# An example season reward config:
+# - start-position: 1
+#   end-position: 3
+#   effects:
+#     - id: give_money
+#       args:
+#         amount: 50000
+
+season-rewards: [ ]
+
+# Seasons that start and end by themselves, in the server's time zone.
+# You can also start and end seasons with /royallevels season.
+# Without an end, a season runs until the next one starts.
+
+# An example season config:
+# - name: "Winter 2027"
+#   start: "2027-01-01 00:00"
+#   end: "2027-03-01 00:00"
+
+seasons: [ ]
 
 
 # Custom placeholders to be used in descriptions, messages and level up effects,
@@ -432,3 +461,19 @@ levels:
       pitch: 1.3
       # The volume
       volume: 1.0
+
+
+# /royallevels generate writes a track for everything the other plugins on the server have:
+# each skill, collection, job, pet, minion, sack and so on. It never changes a file that exists,
+# and nothing counts until you reload.
+# These are the tier-xp it writes: a number, or an expression where %tier% is the tier.
+generate:
+  skills: "5 * ceil(%tier% / 10)" # 5 for levels 1-10, 10 for 11-20, and so on
+  collections: 4
+  jobs: 2
+  pets: 1
+  minions: 2
+  island: 5 # A tier is 10 island levels
+  bank: 10
+  sacks: 5
+  contests: 5

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -123,5 +124,150 @@ class StoreTest {
         Season next = db.tx().inTransaction(tx -> store.startSeason(tx, "Spring"));
         assertTrue(next.id() > season.id());
         assertTrue(store.seasonGains(next.id()).isEmpty());
+    }
+
+    @Test
+    void aFormerCoopMemberLeavesTheBoardsAndKeepsTheirSeasonStart() throws Exception {
+        save(alice, "coop", false, 100);
+        save(bob, "coop", false, 50);
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, "coop", false, 160);
+        db.tx().inTransaction(tx -> {
+            store.hideProfile(tx, alice, "coop");
+            return null;
+        });
+        assertEquals(Map.of(bob, 50.0), store.bestTotals(false));
+        assertTrue(store.seasonGains(season.id()).isEmpty());
+        // back in the coop: the next load writes the row, and the gain counts from the season start
+        save(alice, "coop", false, 160);
+        assertEquals(60.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    private void save(UUID player, double xp, double offSeason) throws Exception {
+        db.tx().inTransaction(tx -> {
+            store.saveProfile(tx, new ProfileRow(player, "main", "p", false, 0, xp, offSeason));
+            return null;
+        });
+    }
+
+    @Test
+    void xpFromConfigOrAdminsDoesNotCountAsSeasonProgress() throws Exception {
+        save(alice, 100, 0);
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        // a new track backfills 500, and 40 is earned by playing
+        save(alice, 640, 500);
+        assertEquals(40.0, store.seasonGains(season.id()).get(alice));
+        // that track is removed again: the gain stays
+        save(alice, 140, -500);
+        assertEquals(40.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    @Test
+    void aProfileFirstSeenDuringASeasonStartsAtItsXpWithoutAShift() throws Exception {
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, 500, 500);
+        assertTrue(store.seasonGains(season.id()).isEmpty());
+        save(alice, 530, 0);
+        assertEquals(30.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    private Season start(String name) throws Exception {
+        return db.tx().inTransaction(tx -> store.startSeason(tx, name, position -> position <= 2));
+    }
+
+    private Season end() throws Exception {
+        return db.tx().inTransaction(tx -> store.endSeason(tx, position -> position <= 2));
+    }
+
+    private Store.Claim claim(UUID player, String profile) throws Exception {
+        return db.tx().inTransaction(tx -> store.claimRewards(tx, player, profile, "default", position -> true));
+    }
+
+    @Test
+    void aSeasonRewardIsGivenOnceAndOnTheProfileThatEarnedIt() throws Exception {
+        UUID carol = UUID.randomUUID();
+        for (UUID player : new UUID[]{alice, bob, carol}) {
+            save(player, "main-" + player, false, 0);
+        }
+        save(alice, "iron", true, 0);
+        start("one");
+        save(alice, "main-" + alice, false, 10);
+        save(alice, "iron", true, 300);
+        save(bob, "main-" + bob, false, 200);
+        save(carol, "main-" + carol, false, 100);
+        Season ended = end();
+
+        assertEquals(List.of(alice, bob, carol), db.tx().inTransaction(tx -> store.results(tx, ended, 0, 10))
+                .stream().map(SeasonResult::player).toList());
+        assertEquals(1, db.tx().inTransaction(tx -> store.results(tx, ended, 2, 10)).size());
+
+        Store.Claim wrongProfile = claim(alice, "main-" + alice);
+        assertTrue(wrongProfile.now().isEmpty());
+        assertEquals(1, wrongProfile.elsewhere().size());
+        Store.Claim right = claim(alice, "iron");
+        assertEquals(1, right.now().getFirst().position());
+        assertEquals("one", right.now().getFirst().season());
+        assertTrue(claim(alice, "iron").now().isEmpty());
+        assertTrue(claim(carol, "main-" + carol).now().isEmpty()); // third: no reward
+
+        // one that could not be handed out goes back
+        db.tx().inTransaction(tx -> {
+            store.releaseReward(tx, alice, ended.id());
+            return null;
+        });
+        assertEquals(1, claim(alice, "iron").now().size());
+    }
+
+    @Test
+    void aRewardWaitsWhileItCannotBeGiven() throws Exception {
+        save(alice, "a", false, 0);
+        start("one");
+        save(alice, "a", false, 10);
+        end();
+        assertTrue(db.tx().inTransaction(tx -> store.claimRewards(tx, alice, "a", "default", p -> false)).now().isEmpty());
+        assertEquals(1, claim(alice, "a").now().size());
+    }
+
+    @Test
+    void finalStandingsOutliveTheProfileAndItsRewardCanBeGivenElsewhere() throws Exception {
+        save(alice, "a", false, 0);
+        save(bob, "coop", false, 0);
+        start("one");
+        save(alice, "a", false, 10);
+        save(bob, "coop", false, 5);
+        Season ended = end();
+        db.tx().inTransaction(tx -> store.deleteProfile(tx, "a"));
+        db.tx().inTransaction(tx -> {
+            store.hideProfile(tx, bob, "coop");
+            return null;
+        });
+        assertEquals(Map.of(alice, 10.0, bob, 5.0), store.seasonStandings(ended));
+        assertEquals(1, claim(alice, "other").now().size());
+        assertEquals(1, claim(bob, "other").now().size());
+    }
+
+    @Test
+    void anAdminResetTakesThePlayerOutOfEndedSeasons() throws Exception {
+        save(alice, "a", false, 0);
+        start("one");
+        save(alice, "a", false, 10);
+        Season ended = end();
+        db.tx().inTransaction(tx -> {
+            store.deleteProfile(tx, alice, "a");
+            store.deleteResults(tx, alice, "a");
+            return null;
+        });
+        assertTrue(store.seasonStandings(ended).isEmpty());
+    }
+
+    @Test
+    void startingASeasonEndsTheRunningOneWithItsRewards() throws Exception {
+        save(alice, "a", false, 0);
+        start("one");
+        save(alice, "a", false, 10);
+        start("two");
+        assertEquals(1, claim(alice, "a").now().size());
+        assertEquals(List.of("two", "one"),
+                db.tx().inTransaction(tx -> store.seasons(tx)).stream().map(Season::name).toList());
     }
 }

@@ -10,6 +10,8 @@ public final class Numbers {
     private static final Pattern GROUPED = Pattern.compile("-?\\d{1,3}(,\\d{3})+(\\.\\d+)?");
     private static final Pattern ARITHMETIC = Pattern.compile("[0-9.+\\-*/^() \\t]+");
 
+    private static final Pattern COMMA = Pattern.compile("(?<=\\d),(?=\\d{3}(?!\\d))");
+
     private Numbers() {
     }
 
@@ -29,6 +31,11 @@ public final class Numbers {
             return finite(Double.parseDouble(trimmed.replace(",", "")));
         }
         return OptionalDouble.empty();
+    }
+
+    /** Takes the thousands commas out of numbers inside a longer text, so "1,250 + 3" can be worked out. */
+    public static String ungroup(String text) {
+        return text == null ? null : COMMA.matcher(text).replaceAll("");
     }
 
     /** True when the text is only digits and arithmetic, so it can be handed to the expression engine. */

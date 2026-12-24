@@ -1,7 +1,9 @@
 package com.mystipixel.royallevels
 
+import com.mystipixel.royalcommon.config.Yaml
 import com.mystipixel.royalcommon.storage.DbExecutor
 import com.mystipixel.royalcommon.storage.MainThread
+import com.mystipixel.royalcommon.util.Startup
 import com.mystipixel.royallevels.api.RoyalLevelsApi
 import com.mystipixel.royallevels.commands.CommandLevel
 import com.mystipixel.royallevels.commands.CommandRoyalLevels
@@ -15,6 +17,7 @@ import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.libreforge.Elements
 import com.mystipixel.royallevels.rewards.RewardLayer
 import com.mystipixel.royallevels.rewards.Rewards
+import com.mystipixel.royallevels.seasons.Seasons
 import com.mystipixel.royallevels.storage.Database
 import com.mystipixel.royallevels.storage.Store
 import com.mystipixel.royallevels.tracks.OwnerCounting
@@ -25,6 +28,7 @@ import com.willfp.libreforge.loader.configs.ConfigCategory
 import org.bukkit.event.Listener
 import java.sql.SQLException
 import java.time.Duration
+import java.util.logging.Level
 
 lateinit var plugin: RoyalLevelsPlugin
     internal set
@@ -39,6 +43,15 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     private var database: Database? = null
     private var executor: DbExecutor? = null
     private var store: Store? = null
+
+    /** How many parts of the last reload failed; the console says which. */
+    var reloadProblems = 0
+        internal set
+
+    // config.yml was broken at startup and the plugin was disabled; eco still finishes its own enable steps
+    private var stopped = false
+
+    private class BadConfigException(message: String) : Exception(message)
 
     init {
         plugin = this
@@ -57,38 +70,65 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     )
 
     override fun handleEnable() {
+        // A config.yml that is not valid YAML reads as empty. Running on that would use the default curve and
+        // SQLite, and levels raised by the wrong curve stay raised, so stop before anything is registered.
+        Yaml.problem(dataFolder.resolve("config.yml"), "config.yml")?.let { problem ->
+            stopped = true
+            Startup.fail(this, "Could not start", BadConfigException(problem))
+            return
+        }
+
         Elements.register()
         RewardLayer.register()
 
+        // Profiles, placeholders and the API come first: they must work whatever happens to the database,
+        // or every profile would read as "default" and one profile's level could be saved over another's.
+        ProfileHook.init()
+        LevelPlaceholders.register()
+        RoyalLevelsApi.bind(LevelService.ApiBackend)
+
         try {
-            val db = Database.open(dataFolder, configYml.toBukkit().getConfigurationSection("storage"), logger)
+            val db = Database.openConfigured(dataFolder, logger)
             database = db
             store = Store(db)
             executor = DbExecutor("RoyalLevels", MainThread.bukkit(this), logger)
         } catch (e: SQLException) {
-            logger.severe("Could not open the database (${e.message}). Levels still work, but the " +
-                    "leaderboard, seasons and the per-player record of level-up effects are off until it is fixed.")
+            logger.severe("Could not open the database (${e.message}). Levels still work, but the leaderboard " +
+                    "and seasons are off, and level-up effects are held back (not lost) while " +
+                    "level-up-effects-per-player is on. Fix the database and restart to pay them.")
         }
-
-        ProfileHook.init()
-        LevelPlaceholders.register()
-        RoyalLevelsApi.bind(LevelService.ApiBackend)
     }
 
     override fun handleReload() {
-        LevelSettings.reload()
-        Menus.reload()
-        Boards.reload()
-        LevelService.onReload()
+        if (stopped) return
+        reloadProblems = 0
+        // each step on its own: a mistake in a menu must not leave online players unread
+        step("config.yml") { LevelSettings.reload() }
+        step("the menus") { Menus.reload() }
+        step("the leaderboards") { Boards.reload() }
+        step("the seasons") { Seasons.reload() }
+        step("online players") { LevelService.onReload() }
+    }
+
+    private fun step(what: String, run: () -> Unit) {
+        try {
+            run()
+        } catch (e: Exception) {
+            reloadProblems++
+            logger.log(Level.SEVERE, "Could not reload $what", e)
+        }
     }
 
     override fun createTasks() {
+        if (stopped) return
         LevelService.startTasks()
+        Seasons.startTasks()
     }
 
     override fun handleDisable() {
         RoyalLevelsApi.bind(null)
         LevelService.shutdown()
+        Seasons.shutdown()
         executor?.let {
             val report = it.shutdown(Duration.ofSeconds(10))
             if (!report.drained()) {

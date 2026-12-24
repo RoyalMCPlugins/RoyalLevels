@@ -18,7 +18,9 @@ repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.auxilor.io/repository/maven-public/")
     exclusiveContent {
-        forRepository { maven("https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven") }
+        forRepositories(
+            maven("https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven"),
+        )
         filter { includeGroup("com.github.joogiebear") }
     }
     maven("https://repo.extendedclip.com/content/repositories/placeholderapi/")
@@ -27,8 +29,8 @@ repositories {
 dependencies {
     compileOnly("com.willfp:eco:$ecoVersion")
 
-    // Shared storage helpers (transactions, leases, server id). Shaded and relocated below.
-    implementation("com.github.joogiebear:royal-common:2026.42.0")
+    // Shared storage and startup helpers. Shaded and relocated below.
+    implementation("com.github.joogiebear:royal-common:2026.52.0")
 
     compileOnly("org.jetbrains:annotations:26.0.2")
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.3.0")
@@ -45,6 +47,7 @@ dependencies {
     testImplementation("io.papermc.paper:paper-api:26.2.build.123-stable")
     testImplementation("org.xerial:sqlite-jdbc:3.53.4.0")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
+    testImplementation("com.mysql:mysql-connector-j:26.7.0")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.3")
 }

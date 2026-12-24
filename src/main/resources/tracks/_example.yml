@@ -87,6 +87,8 @@ tier-xp: 5
 # Effects to be run when the player tiers up.
 # %tier% is the tier the player just reached.
 # Not run for tiers counted by a player's first join (the backfill).
+# These run on every RoyalSkyblock profile, so don't give coins or tradeable items here:
+# a new profile would earn them again. Use level-up-effects in config.yml for those.
 tier-up-effects:
   - tier: all # The tier at which to run the effect. Can be a specific tier number or "all" for every tier up.
     effects:

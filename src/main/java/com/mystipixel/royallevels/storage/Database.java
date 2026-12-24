@@ -1,18 +1,20 @@
 package com.mystipixel.royallevels.storage;
 
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.Dialect;
 import com.mystipixel.royalcommon.storage.SchemaVersion;
 import com.mystipixel.royalcommon.storage.TxRunner;
-import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
-import java.util.Properties;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
@@ -20,63 +22,78 @@ import java.util.regex.Pattern;
 public final class Database implements AutoCloseable {
 
     public static final int SCHEMA_VERSION = 1;
+    /** MySQL 8 refuses a password login over a plain connection without allowPublicKeyRetrieval. */
+    static final String DEFAULT_MYSQL_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
     private static final Pattern PREFIX = Pattern.compile("[a-z][a-z0-9_]{0,15}");
 
-    private final HikariDataSource pool;
+    private final AutoCloseable pool;
     private final TxRunner tx;
     private final String prefix;
 
-    private Database(HikariDataSource pool, TxRunner tx, String prefix) {
+    private Database(AutoCloseable pool, TxRunner tx, String prefix) {
         this.pool = pool;
         this.tx = tx;
         this.prefix = prefix;
     }
 
+    /**
+     * Opens the database that {@code storage} in config.yml asks for. The file is read here with Bukkit's own
+     * parser: eco's config, turned into a Bukkit one, does not have its nested sections, so every server used to
+     * get the default levels.db whatever the settings said.
+     */
+    public static Database openConfigured(File dataFolder, Logger logger) throws SQLException {
+        YamlConfiguration config = new YamlConfiguration();
+        try {
+            config.load(new File(dataFolder, "config.yml"));
+        } catch (IOException | InvalidConfigurationException e) {
+            throw new SQLException("config.yml could not be read: " + e.getMessage(), e);
+        }
+        ConfigurationSection storage = config.getConfigurationSection("storage");
+        Database db = open(dataFolder, storage, logger);
+        if (storage != null && new File(dataFolder, "levels.db").isFile()
+                && !(db.dialect() == Dialect.SQLITE && db.prefix().equals("rl")
+                && storage.getString("sqlite-file", "levels.db").equals("levels.db"))) {
+            logger.warning("RoyalLevels 2026.52.0 ignored the storage settings and used levels.db. They are used now, "
+                    + "so seasons and leaderboard lines in levels.db no longer show; players get their line back when "
+                    + "they join. Move levels.db out of the folder to stop this message.");
+        }
+        return db;
+    }
+
+    /**
+     * Opens the pool through royal-common's opener (the same SQLite durability settings and MySQL lock timeout
+     * as the other Royal plugins) and brings the schema up to date. Every failure comes out as an SQLException:
+     * a database that cannot be reached, a schema newer than this version, or an unknown {@code storage.type},
+     * which must not fall back to SQLite, since a network server would then get its own separate boards.
+     */
     public static Database open(File dataFolder, ConfigurationSection config, Logger logger) throws SQLException {
-        String type = config == null ? "sqlite" : config.getString("type", "sqlite").toLowerCase(Locale.ROOT);
         String prefix = config == null ? "rl" : config.getString("table-prefix", "rl").toLowerCase(Locale.ROOT);
         if (!PREFIX.matcher(prefix).matches()) {
             logger.warning("storage.table-prefix '" + prefix + "' is not a plain name; using 'rl'.");
             prefix = "rl";
         }
-        HikariConfig hikari = new HikariConfig();
-        hikari.setPoolName("RoyalLevels");
-        if (type.equals("mysql") || type.equals("mariadb")) {
-            ConfigurationSection my = config.getConfigurationSection("mysql");
-            String host = my == null ? "localhost" : my.getString("host", "localhost");
-            int port = my == null ? 3306 : my.getInt("port", 3306);
-            String database = my == null ? "royallevels" : my.getString("database", "royallevels");
-            String props = my == null ? "useSSL=false" : my.getString("properties", "useSSL=false");
-            load("com.mysql.cj.jdbc.Driver", logger);
-            hikari.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database + "?" + props);
-            hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            hikari.setUsername(my == null ? "root" : my.getString("username", "root"));
-            hikari.setPassword(my == null ? "" : my.getString("password", ""));
-            hikari.setMaximumPoolSize(Math.max(2, my == null ? 4 : my.getInt("pool-size", 4)));
-        } else {
-            if (!dataFolder.exists() && !dataFolder.mkdirs()) {
-                logger.warning("Could not create " + dataFolder);
-            }
-            String fileName = config == null ? "levels.db" : config.getString("sqlite-file", "levels.db");
-            File file = new File(dataFolder, fileName);
-            load("org.sqlite.JDBC", logger);
-            hikari.setJdbcUrl("jdbc:sqlite:" + file.getAbsolutePath());
-            hikari.setDriverClassName("org.sqlite.JDBC");
-            hikari.setMaximumPoolSize(1);
-            Properties props = new Properties();
-            props.setProperty("journal_mode", "WAL");
-            props.setProperty("busy_timeout", "5000");
-            hikari.setDataSourceProperties(props);
+        if (!dataFolder.exists() && !dataFolder.mkdirs()) {
+            logger.warning("Could not create " + dataFolder);
         }
-        HikariDataSource pool = new HikariDataSource(hikari);
+        com.mystipixel.royalcommon.storage.Database common = null;
         try {
-            TxRunner runner = new TxRunner(pool);
-            Database db = new Database(pool, runner, prefix);
+            DatabaseSettings settings = DatabaseSettings.from(config)
+                    .poolName("RoyalLevels")
+                    .sqliteFile("levels.db")
+                    .mysqlDatabase("royallevels")
+                    .mysqlPoolSize(4)
+                    .mysqlProperties(DEFAULT_MYSQL_PROPERTIES)
+                    .mysqlMinPoolSize(2)
+                    .build();
+            common = com.mystipixel.royalcommon.storage.Database.open(settings, dataFolder, logger);
+            Database db = new Database(common, common.tx(), prefix);
             db.migrate();
             return db;
         } catch (SQLException | RuntimeException e) {
-            pool.close();
-            throw e;
+            if (common != null) {
+                common.close();
+            }
+            throw e instanceof SQLException sql ? sql : new SQLException(e.getMessage(), e);
         }
     }
 
@@ -87,19 +104,29 @@ public final class Database implements AutoCloseable {
         return db;
     }
 
-    private static void load(String driver, Logger logger) {
-        try {
-            Class.forName(driver, true, Database.class.getClassLoader());
-        } catch (ClassNotFoundException e) {
-            logger.warning("JDBC driver not on the classpath: " + driver);
-        }
-    }
-
     private void migrate() throws SQLException {
         new SchemaVersion(tx, prefix).ensure(SCHEMA_VERSION, (connection, dialect, from, to) -> {
             if (from < 1) {
                 createV1(connection, dialect);
             }
+        });
+        createSeasonResults();
+    }
+
+    /**
+     * The final standings of ended seasons. Added to the first schema without a new schema version, so going back
+     * to an older jar still opens the database.
+     */
+    private void createSeasonResults() throws SQLException {
+        tx.inTransaction(t -> {
+            try (Statement s = t.connection().createStatement()) {
+                // reward_state: 0 = nothing to give, 1 = waiting for the player, 2 = given
+                s.executeUpdate("CREATE TABLE IF NOT EXISTS " + t("season_results") + " ("
+                        + "season_id BIGINT NOT NULL, player_uuid CHAR(36) NOT NULL, profile_key VARCHAR(64) NOT NULL, "
+                        + "player_name VARCHAR(32) NOT NULL, position INT NOT NULL, xp DOUBLE NOT NULL, "
+                        + "reward_state INT NOT NULL DEFAULT 0, PRIMARY KEY (season_id, player_uuid))");
+            }
+            return null;
         });
     }
 
@@ -141,6 +168,10 @@ public final class Database implements AutoCloseable {
 
     @Override
     public void close() {
-        pool.close();
+        try {
+            pool.close();
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not close the database", e);
+        }
     }
 }

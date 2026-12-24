@@ -3,6 +3,7 @@ package com.mystipixel.royallevels.level
 import com.mystipixel.royallevels.NumberInjectable
 import com.mystipixel.royallevels.core.Curve
 import com.mystipixel.royallevels.core.LevelTable
+import com.mystipixel.royallevels.core.PayPlan
 import com.mystipixel.royallevels.core.RewardSchedule
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.rewards.Rewards
@@ -27,12 +28,23 @@ object LevelSettings {
         val table: LevelTable,
         val keepLevel: Boolean,
         val rewards: List<RewardSchedule>,
-        val levelUpEffects: Chain?,
+        val levelUpEffects: List<LevelUpEffect>,
+        /** An entry of level-up-effects did not compile and there was no good version to keep. */
+        val levelUpEffectsBroken: Boolean,
         val perPlayer: Boolean,
         val placeholders: List<Pair<String, String>>,
         val rewardMessages: TreeMap<Int, List<String>>,
         val prefixes: TreeMap<Int, String>
     )
+
+    /**
+     * One entry of level-up-effects. [every] is the entry's `every:` argument, read as "on every n-th
+     * level" (levels n, 2n, 3n...). libreforge's own `every` counts triggers in memory since the last
+     * restart or reload, so RoyalLevels takes the argument out and decides it from the level instead.
+     */
+    class LevelUpEffect(val chain: Chain, val every: Int?) {
+        fun runsAt(level: Int): Boolean = PayPlan.everyMatches(every, level)
+    }
 
     @Volatile
     private var current: Snapshot? = null
@@ -91,11 +103,7 @@ object LevelSettings {
             )
         }
 
-        val chain = Effects.compileChain(
-            config.getSubsections("level-up-effects"),
-            NormalExecutorFactory.create(),
-            ViolationContext(plugin, "config.yml level-up-effects")
-        )
+        val (levelUpEffects, levelUpBroken) = compileLevelUpEffects(config.getSubsections("level-up-effects"))
 
         val placeholders = config.getSubsection("placeholders").getKeys(false).map { key ->
             key to config.getString("placeholders.$key")
@@ -117,7 +125,8 @@ object LevelSettings {
             table,
             config.getBoolOrNull("keep-level-on-xp-loss") ?: true,
             rewards,
-            chain,
+            levelUpEffects,
+            levelUpBroken,
             config.getBoolOrNull("level-up-effects-per-player") ?: true,
             placeholders,
             messages,
@@ -127,6 +136,49 @@ object LevelSettings {
         val trackXp = Tracks.values().sumOf { it.ladder.totalXp() }
         plugin.logger.info("Loaded ${Tracks.values().size} tracks worth ${trackXp.toNiceString()} level XP " +
                 "(level ${table.progress(trackXp).level()} when everything is done).")
+    }
+
+    /**
+     * Compiles level-up-effects one entry at a time. If an entry does not compile (a typo), the last good
+     * list stays, so nobody is marked paid for a level whose reward was missing. With no good list to
+     * keep, the good entries are used and paying is held back until the file is fixed.
+     */
+    private fun compileLevelUpEffects(entries: List<com.willfp.eco.core.config.interfaces.Config>):
+            Pair<List<LevelUpEffect>, Boolean> {
+        val compiled = mutableListOf<LevelUpEffect>()
+        var failed = false
+        entries.forEachIndexed { index, original ->
+            // compiled from a copy, so the loaded config.yml keeps its every:
+            val entry = original.clone()
+            val every = entry.getIntOrNull("args.every")
+            if (entry.has("args.every") && (every == null || every < 1)) {
+                plugin.logger.warning("config.yml level-up-effects entry ${index + 1}: every must be a whole number " +
+                        "of levels, 1 or more; it is ignored.")
+            }
+            entry.set("args.every", null)
+            val chain = Effects.compileChain(
+                listOf(entry),
+                NormalExecutorFactory.create(),
+                ViolationContext(plugin, "config.yml level-up-effects")
+            )
+            if (chain == null || chain.isEmpty()) {
+                failed = true
+                plugin.logger.severe("config.yml level-up-effects entry ${index + 1} (${entry.getString("id")}) " +
+                        "did not load (see above).")
+            } else {
+                compiled += LevelUpEffect(chain, every?.takeIf { it >= 1 })
+            }
+        }
+        if (!failed) {
+            return compiled to false
+        }
+        val old = current
+        if (old != null && !old.levelUpEffectsBroken) {
+            plugin.logger.severe("Keeping the last good level-up-effects until config.yml is fixed.")
+            return old.levelUpEffects to false
+        }
+        plugin.logger.severe("Level-up effects are held back (not lost) until config.yml is fixed and reloaded.")
+        return compiled to true
     }
 
     /** The custom placeholders of config.yml, worked out for a level. */
@@ -160,7 +212,10 @@ object LevelSettings {
         return out
     }
 
-    /** The highest level shown in the level road: the max level, or what finishing every track reaches. */
+    /**
+     * What finishing every track reaches, plus the level after it, within the max level. A player can be past
+     * it through bonus XP; the level road then goes on for them (see Menus.openLevelRoad).
+     */
     fun displayMaxLevel(): Int {
         val table = snapshot.table
         val everything = Tracks.values().sumOf { it.ladder.totalXp() }

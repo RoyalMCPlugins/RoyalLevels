@@ -8,9 +8,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.IntPredicate;
 
 /**
  * Every query the plugin runs. Write methods take an open {@link Tx} and do nothing outside it, so a
@@ -46,7 +50,8 @@ public final class Store {
     /**
      * Writes a profile's line. During a season, a profile seen for the first time gets its season
      * starting point at the XP it has now, so XP earned before the season (or a first-join backfill)
-     * never counts toward the season board.
+     * never counts toward the season board. After that, {@link ProfileRow#offSeasonXp} moves the starting
+     * point, so XP from a new track, a changed tier-xp or an admin does not count as season progress.
      */
     public void saveProfile(Tx tx, ProfileRow row) throws SQLException {
         Connection c = tx.connection();
@@ -77,13 +82,33 @@ public final class Store {
                 ps.setString(2, row.player().toString());
                 ps.setString(3, row.profileKey());
                 ps.setDouble(4, row.totalXp());
-                ps.executeUpdate();
+                if (ps.executeUpdate() > 0) {
+                    return; // the starting point is the XP they have now, all of it included
+                }
+            }
+            if (row.offSeasonXp() != 0) {
+                try (PreparedStatement ps = c.prepareStatement("UPDATE " + t("season_base")
+                        + " SET base_xp = base_xp + ? WHERE season_id = ? AND player_uuid = ? AND profile_key = ?")) {
+                    ps.setDouble(1, row.offSeasonXp());
+                    ps.setLong(2, season.id());
+                    ps.setString(3, row.player().toString());
+                    ps.setString(4, row.profileKey());
+                    ps.executeUpdate();
+                }
             }
         }
     }
 
-    /** Removes a deleted profile from every board. */
+    /**
+     * Removes a deleted profile from the boards. The final standings of ended seasons stay, and a season reward
+     * still waiting on that profile can be given on any other.
+     */
     public int deleteProfile(Tx tx, String profileKey) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t("season_results")
+                + " SET profile_key = '' WHERE profile_key = ?")) {
+            ps.setString(1, profileKey);
+            ps.executeUpdate();
+        }
         try (PreparedStatement base = tx.connection().prepareStatement(
                 "DELETE FROM " + t("season_base") + " WHERE profile_key = ?");
              PreparedStatement ps = tx.connection().prepareStatement(
@@ -106,6 +131,37 @@ public final class Store {
                 statement.setString(2, profileKey);
                 statement.executeUpdate();
             }
+        }
+    }
+
+    /**
+     * Takes one player's line for one profile off every board but keeps their season starting point, for a
+     * coop member who left: if they come back, their next load writes the line again and the season gain
+     * carries on.
+     */
+    public void hideProfile(Tx tx, UUID player, String profileKey) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "DELETE FROM " + t("profiles") + " WHERE player_uuid = ? AND profile_key = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profileKey);
+            ps.executeUpdate();
+        }
+        // they cannot get back to that profile for a reward they already earned with it
+        try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t("season_results")
+                + " SET profile_key = '' WHERE player_uuid = ? AND profile_key = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profileKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /** Takes a player's places earned with one profile out of the ended seasons (an admin reset). */
+    public void deleteResults(Tx tx, UUID player, String profileKey) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + t("season_results")
+                + " WHERE player_uuid = ? AND profile_key = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profileKey);
+            ps.executeUpdate();
         }
     }
 
@@ -157,10 +213,37 @@ public final class Store {
         }
     }
 
-    /** Ends the running season, if any, and starts a new one with every profile's XP as its baseline. */
+    /** Every season, newest first. */
+    public List<Season> seasons(Tx tx) throws SQLException {
+        List<Season> out = new ArrayList<>();
+        try (Statement s = tx.connection().createStatement();
+             ResultSet rs = s.executeQuery("SELECT id, name, started_at, ended_at FROM " + t("seasons")
+                     + " ORDER BY id DESC")) {
+            while (rs.next()) {
+                out.add(season(rs));
+            }
+        }
+        return out;
+    }
+
+    /** Makes servers that share a database start and end seasons one at a time. */
+    public void lockSeasons(Tx tx) throws SQLException {
+        try (Statement s = tx.connection().createStatement();
+             ResultSet rs = s.executeQuery("SELECT id FROM " + t("seasons") + tx.dialect().forUpdate())) {
+            while (rs.next()) {
+                // reading the rows locks them
+            }
+        }
+    }
+
     public Season startSeason(Tx tx, String name) throws SQLException {
+        return startSeason(tx, name, position -> false);
+    }
+
+    /** Ends the running season, if any, and starts a new one with every profile's XP as its baseline. */
+    public Season startSeason(Tx tx, String name, IntPredicate rewarded) throws SQLException {
+        endSeason(tx, rewarded);
         long now = now(tx);
-        endSeason(tx);
         long id;
         try (PreparedStatement ps = tx.connection().prepareStatement("INSERT INTO " + t("seasons")
                 + " (name, started_at) VALUES (?, ?)", Statement.RETURN_GENERATED_KEYS)) {
@@ -181,8 +264,17 @@ public final class Store {
         return new Season(id, name, now, null);
     }
 
-    /** Ends the running season. Returns it, or null when none was running. */
     public Season endSeason(Tx tx) throws SQLException {
+        return endSeason(tx, position -> false);
+    }
+
+    /**
+     * Ends the running season and writes its final standings. Returns it, or null when none was running.
+     *
+     * @param rewarded whether a position has a reward, which then waits for the player
+     */
+    public Season endSeason(Tx tx, IntPredicate rewarded) throws SQLException {
+        lockSeasons(tx);
         Season active = activeSeason(tx);
         if (active == null) {
             return null;
@@ -202,7 +294,130 @@ public final class Store {
             ps.setLong(1, active.id());
             ps.executeUpdate();
         }
+        writeResults(tx, active, rewarded);
         return new Season(active.id(), active.name(), active.startedAt(), now);
+    }
+
+    private void writeResults(Tx tx, Season season, IntPredicate rewarded) throws SQLException {
+        Map<String, SeasonResult> best = new HashMap<>();
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "SELECT p.player_uuid, p.profile_key, p.player_name, b.final_xp - b.base_xp FROM " + t("profiles")
+                        + " p JOIN " + t("season_base") + " b ON b.player_uuid = p.player_uuid "
+                        + "AND b.profile_key = p.profile_key WHERE b.season_id = ?")) {
+            ps.setLong(1, season.id());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    double gain = rs.getDouble(4);
+                    String player = rs.getString(1);
+                    SeasonResult old = best.get(player);
+                    if (gain > 0 && (old == null || gain > old.xp())) {
+                        try {
+                            best.put(player, new SeasonResult(season.id(), season.name(), UUID.fromString(player),
+                                    rs.getString(2), rs.getString(3), 0, gain));
+                        } catch (IllegalArgumentException ignored) {
+                            // not a uuid: skip the row
+                        }
+                    }
+                }
+            }
+        }
+        List<SeasonResult> ranked = new ArrayList<>(best.values());
+        ranked.sort(Comparator.comparingDouble(SeasonResult::xp).reversed()
+                .thenComparing(result -> result.player().toString()));
+        try (PreparedStatement ps = tx.connection().prepareStatement("INSERT INTO " + t("season_results")
+                + " (season_id, player_uuid, profile_key, player_name, position, xp, reward_state) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+            int position = 0;
+            for (SeasonResult result : ranked) {
+                position++;
+                ps.setLong(1, season.id());
+                ps.setString(2, result.player().toString());
+                ps.setString(3, result.profileKey());
+                ps.setString(4, result.name());
+                ps.setInt(5, position);
+                ps.setDouble(6, result.xp());
+                ps.setInt(7, rewarded.test(position) ? 1 : 0);
+                ps.addBatch();
+            }
+            if (position > 0) {
+                ps.executeBatch();
+            }
+        }
+    }
+
+    /** What {@link #claimRewards} found: rewards to give now, and how many wait on another profile. */
+    public record Claim(List<SeasonResult> now, List<SeasonResult> elsewhere) {
+    }
+
+    /**
+     * Marks the season rewards a player can get on this profile as given and returns them. A reward belongs to the
+     * profile that earned it, so nothing earned on one profile is paid out on another.
+     *
+     * @param payable whether a position has a reward that can be given right now; others keep waiting
+     */
+    public Claim claimRewards(Tx tx, UUID player, String profileKey, String anyProfile, IntPredicate payable)
+            throws SQLException {
+        List<SeasonResult> waiting = new ArrayList<>();
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "SELECT r.season_id, s.name, r.profile_key, r.player_name, r.position, r.xp FROM " + t("season_results")
+                        + " r JOIN " + t("seasons") + " s ON s.id = r.season_id "
+                        + "WHERE r.player_uuid = ? AND r.reward_state = 1 ORDER BY r.season_id")) {
+            ps.setString(1, player.toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    waiting.add(new SeasonResult(rs.getLong(1), rs.getString(2), player, rs.getString(3),
+                            rs.getString(4), rs.getInt(5), rs.getDouble(6)));
+                }
+            }
+        }
+        Claim claim = new Claim(new ArrayList<>(), new ArrayList<>());
+        for (SeasonResult result : waiting) {
+            if (!payable.test(result.position())) {
+                continue;
+            }
+            String key = result.profileKey();
+            if (!key.isEmpty() && !key.equals(anyProfile) && !key.equals(profileKey)) {
+                claim.elsewhere().add(result);
+            } else if (setRewardState(tx, player, result.seasonId(), 1, 2)) {
+                claim.now().add(result);
+            }
+        }
+        return claim;
+    }
+
+    /** Puts back a claimed reward that could not be given. */
+    public void releaseReward(Tx tx, UUID player, long seasonId) throws SQLException {
+        setRewardState(tx, player, seasonId, 2, 1);
+    }
+
+    private boolean setRewardState(Tx tx, UUID player, long seasonId, int from, int to) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t("season_results")
+                + " SET reward_state = ? WHERE season_id = ? AND player_uuid = ? AND reward_state = ?")) {
+            ps.setInt(1, to);
+            ps.setLong(2, seasonId);
+            ps.setString(3, player.toString());
+            ps.setInt(4, from);
+            return ps.executeUpdate() > 0;
+        }
+    }
+
+    /** One page of an ended season's final standings. */
+    public List<SeasonResult> results(Tx tx, Season season, int offset, int limit) throws SQLException {
+        List<SeasonResult> out = new ArrayList<>();
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "SELECT player_uuid, profile_key, player_name, position, xp FROM " + t("season_results")
+                        + " WHERE season_id = ? ORDER BY position LIMIT ? OFFSET ?")) {
+            ps.setLong(1, season.id());
+            ps.setInt(2, limit);
+            ps.setInt(3, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new SeasonResult(season.id(), season.name(), UUID.fromString(rs.getString(1)),
+                            rs.getString(2), rs.getString(3), rs.getInt(4), rs.getDouble(5)));
+                }
+            }
+        }
+        return out;
     }
 
     private static Season season(ResultSet rs) throws SQLException {
@@ -224,6 +439,38 @@ public final class Store {
         return read("SELECT p.player_uuid, MAX(COALESCE(b.final_xp, p.total_xp) - b.base_xp) FROM " + t("profiles") + " p JOIN "
                 + t("season_base") + " b ON b.player_uuid = p.player_uuid AND b.profile_key = p.profile_key "
                 + "WHERE b.season_id = ? GROUP BY p.player_uuid", seasonId);
+    }
+
+    /**
+     * The season board: the running season's gains, or the final standings of an ended one. A season that ended
+     * before final standings were written has none, so its gains are worked out instead.
+     */
+    public Map<UUID, Double> seasonStandings(Season season) throws SQLException {
+        if (!season.active()) {
+            Map<UUID, Double> results = read("SELECT player_uuid, xp FROM " + t("season_results")
+                    + " WHERE season_id = ?", season.id());
+            if (!results.isEmpty()) {
+                return results;
+            }
+        }
+        return seasonGains(season.id());
+    }
+
+    /** A page of a season that ended before final standings were written, from its gains. Names are left empty. */
+    public List<SeasonResult> oldResults(Season season, int offset, int limit) throws SQLException {
+        boolean written = !db.tx().inTransaction(tx -> results(tx, season, 0, 1)).isEmpty();
+        if (written) {
+            return List.of(); // just a page past the end
+        }
+        List<Map.Entry<UUID, Double>> gains = new ArrayList<>(seasonGains(season.id()).entrySet());
+        gains.sort(Map.Entry.<UUID, Double>comparingByValue().reversed()
+                .thenComparing(entry -> entry.getKey().toString()));
+        List<SeasonResult> out = new ArrayList<>();
+        for (int i = offset; i < Math.min(gains.size(), offset + limit); i++) {
+            out.add(new SeasonResult(season.id(), season.name(), gains.get(i).getKey(), "", "", i + 1,
+                    gains.get(i).getValue()));
+        }
+        return out;
     }
 
     /** The season to rank: the running one, else the last one. Null when there has never been one. */
