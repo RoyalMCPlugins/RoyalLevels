@@ -88,7 +88,7 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
         RoyalLevelsApi.bind(LevelService.ApiBackend)
 
         try {
-            val db = Database.open(dataFolder, configYml.toBukkit().getConfigurationSection("storage"), logger)
+            val db = Database.openConfigured(dataFolder, logger)
             database = db
             store = Store(db)
             executor = DbExecutor("RoyalLevels", MainThread.bukkit(this), logger)
