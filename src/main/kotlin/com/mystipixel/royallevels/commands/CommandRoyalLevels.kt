@@ -1,5 +1,6 @@
 package com.mystipixel.royallevels.commands
 
+import com.mystipixel.royalcommon.config.Yaml
 import com.mystipixel.royallevels.generate.TrackGenerator
 import com.mystipixel.royallevels.level.LevelService
 import com.mystipixel.royallevels.plugin
@@ -72,6 +73,11 @@ object CommandRoyalLevels : PluginCommand(
 
     object Reload : Subcommand(plugin, "reload", "royallevels.command.reload", false) {
         override fun onExecute(sender: CommandSender, args: List<String>) {
+            // eco throws in the middle of a reload on a config.yml that is not valid YAML
+            Yaml.problem(plugin.dataFolder.resolve("config.yml"), "config.yml")?.let { problem ->
+                sender.sendMessage(message("reload-broken-config", "%problem%" to problem))
+                return
+            }
             val time = plugin.reloadWithTime()
             sender.sendMessage(message("reloaded",
                 "%time%" to time.toNiceString(),

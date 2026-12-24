@@ -37,6 +37,7 @@ messages:
   generate-left-out: "&eSome things got no track. The console says which and why."
   leaderboard-disabled: "&cThe leaderboards are turned off on this server."
   track-not-changed: "&c%player%'s %track%&r &cdid not change: its conditions are not met, or it is already that high."
+  reload-broken-config: "&cNothing was reloaded: %problem%"
   reload-problems: "&cSome of it could not be loaded. See the console."
   menu-error: "&cThis menu could not be loaded. Ask an admin to check the console."
   storage-slow: "&eThe database is slow to answer. The command is still running; check again in a moment."
