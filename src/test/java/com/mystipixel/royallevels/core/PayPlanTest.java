@@ -36,8 +36,10 @@ class PayPlanTest {
 
     @Test
     void heldBackLevelsArePaidLater() {
-        // levels 11 and 12 were reached while the database was down; nothing new since
-        PayPlan plan = PayPlan.of(12, 10, 10, true, true);
+        // levels 11 and 12 were reached while the database was down: the profile record stayed at 10.
+        // The record is read again as 10 and nothing new happened, so 11 and 12 pay now.
+        PayPlan held = PayPlan.of(12, 10, 10, true, false);
+        PayPlan plan = PayPlan.of(12, held.profilePaid(), held.playerPaid(), true, true);
         assertTrue(plan.pays(11));
         assertTrue(plan.pays(12));
         assertFalse(plan.pays(10));

@@ -202,14 +202,21 @@ object LevelService : Listener {
      */
     private fun applyPaid(player: Player, session: Session, paid: Int?) {
         val data = session.data ?: return
+        // a per-player value already known this session stays right across a profile switch
+        val known = if (session.paidKnown) session.paidPlayer else 0
         if (paid == null) {
-            session.paidKnown = false
-            session.paidPlayer = data.paid()
+            if (session.paidKnown) {
+                session.paidPlayer = maxOf(known, data.paid())
+                flushPaid(player, session)
+            } else {
+                session.paidPlayer = data.paid()
+            }
             return
         }
         session.paidKnown = true
-        session.paidSaved = maxOf(session.paidSaved, paid)
-        session.paidPlayer = maxOf(paid, data.paid())
+        session.paidConfirmed = maxOf(session.paidConfirmed, paid)
+        session.paidSubmitted = maxOf(session.paidSubmitted, paid)
+        session.paidPlayer = maxOf(paid, data.paid(), known)
         flushPaid(player, session)
     }
 
@@ -611,29 +618,36 @@ object LevelService : Listener {
         }
     }
 
-    /** Writes the per-player paid record if the database has not confirmed it yet; a failed write is retried. */
+    /**
+     * Sends the per-player paid record to the database when it rose past what was sent. Writes only raise
+     * the stored value and run in order on one thread, so a newer value is sent without waiting for the
+     * last one; a failed write is sent again on the next call (quit, shutdown, every leaderboard tick).
+     */
     private fun flushPaid(player: Player, session: Session) {
-        if (!session.paidKnown || session.paidSaving || session.paidPlayer <= session.paidSaved) {
+        if (!session.paidKnown) {
+            return
+        }
+        if (session.paidRetry) {
+            session.paidRetry = false
+            session.paidSubmitted = session.paidConfirmed
+        }
+        if (session.paidPlayer <= session.paidSubmitted) {
             return
         }
         val store = plugin.store() ?: return
         val executor = plugin.dbExecutor() ?: return
         val level = session.paidPlayer
         val uuid = player.uniqueId
-        session.paidSaving = true
+        session.paidSubmitted = level
         executor.submit("paid level", Callable {
             store.database().tx().inTransaction { tx -> store.raisePaidLevel(tx, uuid, level) }
             true
         }).whenComplete { _: Boolean?, error: Throwable? ->
-            plugin.scheduler.global().run {
-                session.paidSaving = false
-                if (error == null) {
-                    session.paidSaved = maxOf(session.paidSaved, level)
-                    // raised again while this write was on its way
-                    if (sessions[uuid] === session && player.isOnline) {
-                        flushPaid(player, session)
-                    }
-                }
+            // on the database thread
+            if (error == null) {
+                session.paidConfirmed = maxOf(session.paidConfirmed, level)
+            } else {
+                session.paidRetry = true
             }
         }
     }
@@ -791,6 +805,8 @@ object LevelService : Listener {
                 session.rewardLevels = LevelSettings.rewardLevels(session.data!!.level())
                 readAll(player, session)
                 player.toDispatcher().updateHolders()
+                // a reload cancels pending main-thread tasks, which may include a read's answer
+                session.paidReading = false
                 retryPaid(player, session)
             }
         }
@@ -844,6 +860,7 @@ object LevelService : Listener {
         for (player in Bukkit.getOnlinePlayers()) {
             val session = sessions[player.uniqueId] ?: continue
             flushRow(player, session)
+            flushPaid(player, session)
         }
         sessions.clear()
     }

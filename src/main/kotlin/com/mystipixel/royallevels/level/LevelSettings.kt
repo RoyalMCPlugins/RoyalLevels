@@ -147,15 +147,15 @@ object LevelSettings {
             Pair<List<LevelUpEffect>, Boolean> {
         val compiled = mutableListOf<LevelUpEffect>()
         var failed = false
-        entries.forEachIndexed { index, entry ->
+        entries.forEachIndexed { index, original ->
+            // compiled from a copy, so the loaded config.yml keeps its every:
+            val entry = original.clone()
             val every = entry.getIntOrNull("args.every")
-            if (every != null) {
-                entry.set("args.every", null)
-            } else if (entry.has("args.every")) {
+            if (entry.has("args.every") && (every == null || every < 1)) {
                 plugin.logger.warning("config.yml level-up-effects entry ${index + 1}: every must be a whole number " +
-                        "of levels; it is ignored.")
-                entry.set("args.every", null)
+                        "of levels, 1 or more; it is ignored.")
             }
+            entry.set("args.every", null)
             val chain = Effects.compileChain(
                 listOf(entry),
                 NormalExecutorFactory.create(),
@@ -166,7 +166,7 @@ object LevelSettings {
                 plugin.logger.severe("config.yml level-up-effects entry ${index + 1} (${entry.getString("id")}) " +
                         "did not load (see above).")
             } else {
-                compiled += LevelUpEffect(chain, every)
+                compiled += LevelUpEffect(chain, every?.takeIf { it >= 1 })
             }
         }
         if (!failed) {

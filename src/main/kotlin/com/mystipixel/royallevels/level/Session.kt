@@ -24,9 +24,13 @@ class Session(val uuid: UUID) {
      */
     var paidKnown = false
 
-    /** The highest [paidPlayer] the database confirmed, and whether a write or read is on its way. */
-    var paidSaved = 0
-    var paidSaving = false
+    /**
+     * The highest [paidPlayer] sent to the database. A failed write sets [paidRetry] (from the database
+     * thread, so no main-thread task is needed that a reload could cancel) and is sent again.
+     */
+    var paidSubmitted = 0
+    @Volatile var paidConfirmed = 0
+    @Volatile var paidRetry = false
     var paidReading = false
 
     var totalXp = 0.0
