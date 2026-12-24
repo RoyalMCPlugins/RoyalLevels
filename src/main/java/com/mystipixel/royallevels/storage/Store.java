@@ -109,6 +109,20 @@ public final class Store {
         }
     }
 
+    /**
+     * Takes one player's line for one profile off every board but keeps their season starting point, for a
+     * coop member who left: if they come back, their next load writes the line again and the season gain
+     * carries on.
+     */
+    public void hideProfile(Tx tx, UUID player, String profileKey) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "DELETE FROM " + t("profiles") + " WHERE player_uuid = ? AND profile_key = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profileKey);
+            ps.executeUpdate();
+        }
+    }
+
     // ---- paid level-up effects ----
 
     /** The highest level whose level-up effects ran for this player on any profile. */

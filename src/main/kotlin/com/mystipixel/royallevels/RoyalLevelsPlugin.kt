@@ -1,7 +1,9 @@
 package com.mystipixel.royallevels
 
+import com.mystipixel.royalcommon.config.Yaml
 import com.mystipixel.royalcommon.storage.DbExecutor
 import com.mystipixel.royalcommon.storage.MainThread
+import com.mystipixel.royalcommon.util.Startup
 import com.mystipixel.royallevels.api.RoyalLevelsApi
 import com.mystipixel.royallevels.commands.CommandLevel
 import com.mystipixel.royallevels.commands.CommandRoyalLevels
@@ -40,6 +42,11 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     private var executor: DbExecutor? = null
     private var store: Store? = null
 
+    // config.yml was broken at startup and the plugin was disabled; eco still finishes its own enable steps
+    private var stopped = false
+
+    private class BadConfigException(message: String) : Exception(message)
+
     init {
         plugin = this
     }
@@ -57,6 +64,14 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     )
 
     override fun handleEnable() {
+        // A config.yml that is not valid YAML reads as empty. Running on that would use the default curve and
+        // SQLite, and levels raised by the wrong curve stay raised, so stop before anything is registered.
+        Yaml.problem(dataFolder.resolve("config.yml"), "config.yml")?.let { problem ->
+            stopped = true
+            Startup.fail(this, "Could not start", BadConfigException(problem))
+            return
+        }
+
         Elements.register()
         RewardLayer.register()
 
@@ -79,6 +94,7 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     }
 
     override fun handleReload() {
+        if (stopped) return
         LevelSettings.reload()
         Menus.reload()
         Boards.reload()
@@ -86,6 +102,7 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     }
 
     override fun createTasks() {
+        if (stopped) return
         LevelService.startTasks()
     }
 

@@ -124,4 +124,21 @@ class StoreTest {
         assertTrue(next.id() > season.id());
         assertTrue(store.seasonGains(next.id()).isEmpty());
     }
+
+    @Test
+    void aFormerCoopMemberLeavesTheBoardsAndKeepsTheirSeasonStart() throws Exception {
+        save(alice, "coop", false, 100);
+        save(bob, "coop", false, 50);
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, "coop", false, 160);
+        db.tx().inTransaction(tx -> {
+            store.hideProfile(tx, alice, "coop");
+            return null;
+        });
+        assertEquals(Map.of(bob, 50.0), store.bestTotals(false));
+        assertTrue(store.seasonGains(season.id()).isEmpty());
+        // back in the coop: the next load writes the row, and the gain counts from the season start
+        save(alice, "coop", false, 160);
+        assertEquals(60.0, store.seasonGains(season.id()).get(alice));
+    }
 }

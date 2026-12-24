@@ -38,6 +38,9 @@ class Session(val uuid: UUID) {
 
     var lastEncoded: String? = null
     var rowDirty = false
+
+    /** Removed from the coop whose profile this still is: its leaderboard row is not written any more. */
+    var coopLeft = false
     var loadAttempts = 0
 
     val pendingReads = HashSet<String>()

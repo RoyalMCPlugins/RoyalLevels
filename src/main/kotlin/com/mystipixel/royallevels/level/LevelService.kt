@@ -119,6 +119,19 @@ object LevelService : Listener {
         }
     }
 
+    /**
+     * A member left a coop or was removed from it: they no longer rank with its profile. They may still be
+     * on it for a moment, so the switch that follows must not write the row back.
+     */
+    fun coopMemberRemoved(member: UUID, profileKey: String) {
+        sessions[member]?.takeIf { it.profile == profileKey }?.coopLeft = true
+        val store = plugin.store() ?: return
+        plugin.dbExecutor()?.submit("coop member removed") {
+            store.database().tx().inTransaction { tx -> store.hideProfile(tx, member, profileKey) }
+            Boards.markChanged()
+        }
+    }
+
     private fun scheduleLoad(player: Player, session: Session, delay: Long) {
         val token = ++session.token
         session.loadAttempts = 0
@@ -183,6 +196,7 @@ object LevelService : Listener {
             return
         }
         session.profile = key
+        session.coopLeft = false
         session.ironman = ironman
         session.data = data
         applyPaid(player, session, paid)
@@ -866,7 +880,7 @@ object LevelService : Listener {
     }
 
     private fun flushRow(player: Player, session: Session) {
-        if (!session.rowDirty || !session.ready) {
+        if (!session.rowDirty || !session.ready || session.coopLeft) {
             return
         }
         session.rowDirty = false
