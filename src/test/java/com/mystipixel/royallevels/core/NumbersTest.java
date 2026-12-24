@@ -28,4 +28,12 @@ class NumbersTest {
         assertFalse(Numbers.isArithmetic("%x% + 1"));
         assertFalse(Numbers.isArithmetic(""));
     }
+
+    @Test
+    void ungroupsThousandsInsideASum() {
+        assertEquals("1250 + 3", Numbers.ungroup("1,250 + 3"));
+        assertEquals("1234567*2", Numbers.ungroup("1,234,567*2"));
+        assertEquals("1,25 + 1,2500", Numbers.ungroup("1,25 + 1,2500"));
+        assertTrue(Numbers.isArithmetic(Numbers.ungroup("1,250 + 3")));
+    }
 }

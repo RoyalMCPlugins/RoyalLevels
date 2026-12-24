@@ -27,6 +27,7 @@ import com.willfp.libreforge.loader.configs.ConfigCategory
 import org.bukkit.event.Listener
 import java.sql.SQLException
 import java.time.Duration
+import java.util.logging.Level
 
 lateinit var plugin: RoyalLevelsPlugin
     internal set
@@ -41,6 +42,10 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     private var database: Database? = null
     private var executor: DbExecutor? = null
     private var store: Store? = null
+
+    /** How many parts of the last reload failed; the console says which. */
+    var reloadProblems = 0
+        internal set
 
     // config.yml was broken at startup and the plugin was disabled; eco still finishes its own enable steps
     private var stopped = false
@@ -95,10 +100,21 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
 
     override fun handleReload() {
         if (stopped) return
-        LevelSettings.reload()
-        Menus.reload()
-        Boards.reload()
-        LevelService.onReload()
+        reloadProblems = 0
+        // each step on its own: a mistake in a menu must not leave online players unread
+        step("config.yml") { LevelSettings.reload() }
+        step("the menus") { Menus.reload() }
+        step("the leaderboards") { Boards.reload() }
+        step("online players") { LevelService.onReload() }
+    }
+
+    private fun step(what: String, run: () -> Unit) {
+        try {
+            run()
+        } catch (e: Exception) {
+            reloadProblems++
+            logger.log(Level.SEVERE, "Could not reload $what", e)
+        }
     }
 
     override fun createTasks() {

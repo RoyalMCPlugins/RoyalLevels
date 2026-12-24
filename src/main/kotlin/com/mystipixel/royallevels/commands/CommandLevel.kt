@@ -93,7 +93,8 @@ object CommandLevel : PluginCommand(
                 else -> Boards.level
             }
             if (board == null) {
-                sender.sendMessage(plugin.langYml.getMessage("storage-error"))
+                val off = !plugin.configYml.getBool("leaderboard.enabled")
+                sender.sendMessage(plugin.langYml.getMessage(if (off) "leaderboard-disabled" else "storage-error"))
                 return
             }
 

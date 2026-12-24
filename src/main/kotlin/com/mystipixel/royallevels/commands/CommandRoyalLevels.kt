@@ -74,6 +74,9 @@ object CommandRoyalLevels : PluginCommand(
                 "%time%" to time.toNiceString(),
                 "%tracks%" to Tracks.values().size.toString(),
                 "%rewards%" to Rewards.values().size.toString()))
+            if (levels.reloadProblems > 0) {
+                sender.sendMessage(message("reload-problems"))
+            }
         }
     }
 
@@ -135,9 +138,12 @@ object CommandRoyalLevels : PluginCommand(
         override fun onExecute(sender: CommandSender, args: List<String>) {
             val player = loaded(sender, notifyPlayerRequired(args.getOrNull(0), "invalid-player")) ?: return
             val track = notifyNull(Tracks.getByID(args.getOrNull(1)?.lowercase())?.takeIf { it.isCounted }, "invalid-track")
-            val amount = notifyNull(args.getOrNull(2)?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() } ?: 1.0,
+            val amount = notifyNull(if (args.size < 3) 1.0 else args[2].toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() },
                 "invalid-amount")
-            LevelService.giveTrackProgress(player, track, amount)
+            if (!LevelService.giveTrackProgress(player, track, amount)) {
+                sender.sendMessage(message("track-not-changed", "%player%" to player.name, "%track%" to track.name))
+                return
+            }
             sender.sendMessage(message("gave-track", "%player%" to player.name, "%track%" to track.name,
                 "%amount%" to amount.pretty()))
         }
@@ -152,27 +158,40 @@ object CommandRoyalLevels : PluginCommand(
 
     object Recalc : Subcommand(plugin, "recalc", "royallevels.command.recalc", false) {
         override fun onExecute(sender: CommandSender, args: List<String>) {
-            val name = args.getOrNull(0)
+            val lower = args.any { it.equals(LOWER, ignoreCase = true) }
+            val name = args.firstOrNull { !it.equals(LOWER, ignoreCase = true) }
             if (name == null || name.equals("all", ignoreCase = true)) {
-                val count = Bukkit.getOnlinePlayers().count { LevelService.recalc(it) }
+                val count = Bukkit.getOnlinePlayers().count { LevelService.recalc(it, lower) }
                 sender.sendMessage(message("recalculated-all-players", "%amount%" to count.toString()))
                 return
             }
             val player = loaded(sender, notifyPlayerRequired(name, "invalid-player")) ?: return
-            LevelService.recalc(player)
+            LevelService.recalc(player, lower)
             sender.sendMessage(message("recalculated-player", "%player%" to player.name,
                 "%level%" to LevelService.level(player).toString()))
         }
 
         override fun tabComplete(sender: CommandSender, args: List<String>): List<String> =
-            if (args.size == 1) StringUtil.copyPartialMatches(args[0],
-                listOf("all") + Bukkit.getOnlinePlayers().map { it.name }, mutableListOf()) else emptyList()
+            when (args.size) {
+                1 -> StringUtil.copyPartialMatches(args[0],
+                    listOf("all") + Bukkit.getOnlinePlayers().map { it.name }, mutableListOf())
+                2 -> StringUtil.copyPartialMatches(args[1], listOf(LOWER), mutableListOf())
+                else -> emptyList()
+            }
+
+        /** Lets levels come down to what the XP is worth, whatever keep-level-on-xp-loss says. */
+        private const val LOWER = "--lower"
     }
 
     object Reset : Subcommand(plugin, "reset", "royallevels.command.reset", false) {
         override fun onExecute(sender: CommandSender, args: List<String>) {
-            val player = loaded(sender, notifyPlayerRequired(args.getOrNull(0), "invalid-player")) ?: return
-            LevelService.reset(player)
+            val target = notifyPlayerRequired(args.getOrNull(0), "invalid-player")
+            // a saved value that cannot be read never loads, and this is what repairs it
+            val player = if (LevelService.isUnreadable(target)) target else loaded(sender, target) ?: return
+            if (!LevelService.reset(player)) {
+                sender.sendMessage(message("not-loaded", "%player%" to player.name))
+                return
+            }
             sender.sendMessage(message("reset-player", "%player%" to player.name))
         }
 

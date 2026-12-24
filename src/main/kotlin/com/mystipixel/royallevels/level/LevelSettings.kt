@@ -212,7 +212,10 @@ object LevelSettings {
         return out
     }
 
-    /** The highest level shown in the level road: the max level, or what finishing every track reaches. */
+    /**
+     * What finishing every track reaches, plus the level after it, within the max level. A player can be past
+     * it through bonus XP; the level road then goes on for them (see Menus.openLevelRoad).
+     */
     fun displayMaxLevel(): Int {
         val table = snapshot.table
         val everything = Tracks.values().sumOf { it.ladder.totalXp() }

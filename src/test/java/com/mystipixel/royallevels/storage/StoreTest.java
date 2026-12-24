@@ -141,4 +141,32 @@ class StoreTest {
         save(alice, "coop", false, 160);
         assertEquals(60.0, store.seasonGains(season.id()).get(alice));
     }
+
+    private void save(UUID player, double xp, double offSeason) throws Exception {
+        db.tx().inTransaction(tx -> {
+            store.saveProfile(tx, new ProfileRow(player, "main", "p", false, 0, xp, offSeason));
+            return null;
+        });
+    }
+
+    @Test
+    void xpFromConfigOrAdminsDoesNotCountAsSeasonProgress() throws Exception {
+        save(alice, 100, 0);
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        // a new track backfills 500, and 40 is earned by playing
+        save(alice, 640, 500);
+        assertEquals(40.0, store.seasonGains(season.id()).get(alice));
+        // that track is removed again: the gain stays
+        save(alice, 140, -500);
+        assertEquals(40.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    @Test
+    void aProfileFirstSeenDuringASeasonStartsAtItsXpWithoutAShift() throws Exception {
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, 500, 500);
+        assertTrue(store.seasonGains(season.id()).isEmpty());
+        save(alice, 530, 0);
+        assertEquals(30.0, store.seasonGains(season.id()).get(alice));
+    }
 }

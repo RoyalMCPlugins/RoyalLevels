@@ -21,6 +21,10 @@ messages:
   season-ended: "&fEnded season &e%season%&f."
   no-season: "&cNo season is running."
   season-info: "&fSeason &e%season%&f started %date%."
+  leaderboard-disabled: "&cThe leaderboards are turned off on this server."
+  track-not-changed: "&c%player%'s %track%&r &cdid not change: its conditions are not met, or it is already that high."
+  reload-problems: "&cSome of it could not be loaded. See the console."
+  menu-error: "&cThis menu could not be loaded. Ask an admin to check the console."
   storage-error: "&cThe database could not be reached. See the console."
 
 line-wrap-color: "&8"

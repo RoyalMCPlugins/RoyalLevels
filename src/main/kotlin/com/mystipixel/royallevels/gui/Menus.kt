@@ -7,8 +7,10 @@ import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
 import com.mystipixel.royallevels.tracks.Track
+import com.mystipixel.royallevels.tracks.Tracks
 import com.willfp.eco.core.cache.EcoCache
 import com.willfp.eco.core.config.interfaces.Config
+import com.willfp.eco.core.gui.SlotLocation
 import com.willfp.eco.core.gui.addCustomSlots
 import com.willfp.eco.core.gui.addPage
 import com.willfp.eco.core.gui.addPageChanger
@@ -54,8 +56,11 @@ object Menus {
     @Volatile
     private var main: Menu? = null
 
+    // the level road by the highest level it shows; players past the usual end get a longer one
+    private val levelRoads = HashMap<Int, Menu>()
+
     @Volatile
-    private var levelRoad: Menu? = null
+    private var roadEnd = 0
 
     @Volatile
     private var groupMenus: Map<String, Menu> = emptyMap()
@@ -69,27 +74,70 @@ object Menus {
 
     fun reload() {
         infoCache = newCache()
-        levelRoad = buildLevelRoad()
-        groupMenus = Groups.values().associate { it.id to buildGroupMenu(it) }
-        main = buildMain()
+        for (track in Tracks.values().filter { it.group == null }) {
+            plugin.logger.warning("Track ${track.id}: there is no groups/${track.groupId}.yml, so the track counts but " +
+                    "is not shown in the menu.")
+        }
+        val end = LevelSettings.displayMaxLevel()
+        build("level-gui", null) { buildLevelRoad(end) }?.let {
+            levelRoads.clear()
+            levelRoads[end] = it
+            roadEnd = end
+        }
+        val old = groupMenus
+        groupMenus = Groups.values().mapNotNull { group ->
+            build("the menu of group ${group.id}", old[group.id]) { buildGroupMenu(group) }?.let { group.id to it }
+        }.toMap()
+        main = build("the main menu (gui)", main) { buildMain() }
+    }
+
+    /** One menu that cannot be built (a slot outside it, a bad item) keeps its last good version and stops nothing else. */
+    private fun build(what: String, old: Menu?, builder: () -> Menu): Menu? = try {
+        builder()
+    } catch (e: Exception) {
+        plugin.logger.severe("Could not build $what: ${e.message ?: e.javaClass.simpleName}. " +
+                "Check the rows, columns and items in the file; the last good version, if any, stays.")
+        plugin.reloadProblems++
+        old
+    }
+
+    private fun Player.openOr(menu: Menu?) {
+        if (menu == null) {
+            sendMessage(plugin.langYml.getMessage("menu-error"))
+        } else {
+            menu.open(this)
+        }
     }
 
     fun openMain(player: Player) {
-        main?.open(player)
+        player.openOr(main)
     }
 
     fun openLevelRoad(player: Player) {
-        levelRoad?.open(player)
+        val needed = LevelService.level(player) + 1
+        if (needed <= roadEnd || levelRoads.isEmpty()) {
+            player.openOr(levelRoads[roadEnd])
+            return
+        }
+        // in steps, so players a few levels apart share one menu
+        val end = ((needed + ROAD_STEP - 1) / ROAD_STEP * ROAD_STEP)
+            .coerceAtMost(LevelSettings.snapshot.table.maxLevel().coerceAtLeast(1))
+        val road = levelRoads[end] ?: build("a level road up to $end", levelRoads[roadEnd]) { buildLevelRoad(end) }
+            ?.also { levelRoads[end] = it }
+        player.openOr(road)
     }
 
     fun openGroup(player: Player, group: Group) {
-        groupMenus[group.id]?.open(player)
+        player.openOr(groupMenus[group.id])
     }
+
+    private const val ROAD_STEP = 50
 
     // ---- main menu (gui) ----
 
     private fun buildMain(): Menu {
         val config = plugin.configYml
+        val icons = groupSlots(Groups.values().filter { !it.hidden }, config.getInt("gui.rows"))
         return menu(config.getInt("gui.rows")) {
             title = plugin.langYml.getString("menu.title").formatEco()
 
@@ -97,11 +145,8 @@ object Menus {
 
             addComponent(PlayerInfoIcon(config.getSubsection("gui.player-info")))
 
-            for (group in Groups.values()) {
-                if (group.hidden) {
-                    continue
-                }
-                addComponent(GroupIcon(group))
+            for ((group, locations) in icons) {
+                addComponent(GroupIcon(group, locations))
             }
 
             addComponent(closeButton(config.getSubsection("gui.close")))
@@ -135,7 +180,31 @@ object Menus {
         override fun getSlotAt(row: Int, column: Int) = slot
     }
 
-    private class GroupIcon(private val group: Group) : PositionedComponent {
+    /** Where each group goes. One with no gui.position, or one outside the menu, takes a free slot instead. */
+    private fun groupSlots(groups: Collection<Group>, rows: Int): List<Pair<Group, List<SlotLocation>>> {
+        val config = plugin.configYml
+        val placed = groups.map { group ->
+            group to runCatching { group.config.getSlotLocations("gui.position") }.getOrDefault(emptyList())
+                .filter { it.row in 1..rows && it.column in 1..9 }
+        }
+        val taken = placed.flatMap { it.second }.toMutableSet()
+        for (path in listOf("gui.player-info", "gui.close")) {
+            taken += runCatching { config.getSubsection(path).getSlotLocations() }.getOrDefault(emptyList())
+        }
+        taken += runCatching { config.getSubsection("gui.close").getSlotLocations("location") }.getOrDefault(emptyList())
+        val free = (2 until rows).flatMap { row -> (2..8).map { SlotLocation(row, it) } }.filter { it !in taken }.toMutableList()
+        return placed.mapNotNull { (group, locations) ->
+            if (locations.isNotEmpty()) {
+                return@mapNotNull group to locations
+            }
+            val slot = free.removeFirstOrNull()
+            plugin.logger.warning("groups/${group.id}.yml: gui.position is missing or outside the $rows rows of the menu; " +
+                    if (slot != null) "using row ${slot.row}, column ${slot.column}." else "there is no free slot, so it is not shown.")
+            slot?.let { group to listOf(it) }
+        }
+    }
+
+    private class GroupIcon(private val group: Group, override val locations: List<SlotLocation>) : PositionedComponent {
         private val item = Items.lookup(group.config.getString("gui.icon")).item
 
         private val slot = slot({ player, _ ->
@@ -155,16 +224,14 @@ object Menus {
             onLeftClick { player, _, _, _ -> openGroup(player, group) }
         }
 
-        override val locations = group.config.getSlotLocations("gui.position")
-
         override fun getSlotAt(row: Int, column: Int) = slot
     }
 
     // ---- level road (level-gui) ----
 
-    private fun buildLevelRoad(): Menu {
+    private fun buildLevelRoad(end: Int): Menu {
         val config = plugin.configYml
-        val component = LevelRoad()
+        val component = LevelRoad(end)
         val sound = PlayableSound.create(config.getSubsection("level-gui.page-change-sound"))
         val prevPath = "level-gui.progression-slots.prev-page"
         val nextPath = "level-gui.progression-slots.next-page"
@@ -196,9 +263,8 @@ object Menus {
         }
     }
 
-    private class LevelRoad : LevelComponent() {
+    private class LevelRoad(override val maxLevel: Int) : LevelComponent() {
         override val pattern: List<String> = plugin.configYml.getStrings("level-gui.progression-slots.pattern")
-        override val maxLevel: Int = LevelSettings.displayMaxLevel()
 
         override fun getLevelItem(player: Player, menu: Menu, level: Int, levelState: LevelState): ItemStack {
             val path = "level-gui.progression-slots.${levelState.key}"
@@ -253,11 +319,23 @@ object Menus {
     private fun layout(group: Group): Map<Int, Map<Pair<Int, Int>, Track>> {
         val pages = HashMap<Int, MutableMap<Pair<Int, Int>, Track>>()
         val tracks = group.tracks
-        for (track in tracks.filter { it.hasPosition }) {
-            pages.getOrPut(track.guiPage) { HashMap() }[track.guiRow to track.guiColumn] = track
+        val rows = plugin.configYml.getInt("tracks-gui.rows")
+        val loose = ArrayDeque<Track>()
+        for (track in tracks) {
+            if (!track.hasPosition) {
+                loose += track
+                continue
+            }
+            val slot = track.guiRow to track.guiColumn
+            val inside = track.guiRow in 1..rows && track.guiColumn in 1..9
+            if (!inside || pages.getOrPut(track.guiPage) { HashMap() }.putIfAbsent(slot, track) != null) {
+                plugin.logger.warning("Track ${track.id}: gui.position (row ${track.guiRow}, column ${track.guiColumn}) is " +
+                        (if (inside) "already taken by another track" else "outside the $rows rows of tracks-gui") +
+                        "; it takes the next free slot instead.")
+                loose += track
+            }
         }
-        val fill = fillSlots()
-        val loose = ArrayDeque(tracks.filter { !it.hasPosition })
+        val fill = fillSlots().filter { it.first in 1..rows && it.second in 1..9 }
         if (fill.isEmpty() && loose.isNotEmpty()) {
             plugin.logger.warning("tracks-gui.track-slots.pattern has no slots: ${loose.size} tracks in " +
                     "${group.id} without a gui.position are not shown.")

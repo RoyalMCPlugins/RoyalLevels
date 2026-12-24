@@ -46,7 +46,8 @@ public final class Store {
     /**
      * Writes a profile's line. During a season, a profile seen for the first time gets its season
      * starting point at the XP it has now, so XP earned before the season (or a first-join backfill)
-     * never counts toward the season board.
+     * never counts toward the season board. After that, {@link ProfileRow#offSeasonXp} moves the starting
+     * point, so XP from a new track, a changed tier-xp or an admin does not count as season progress.
      */
     public void saveProfile(Tx tx, ProfileRow row) throws SQLException {
         Connection c = tx.connection();
@@ -77,7 +78,19 @@ public final class Store {
                 ps.setString(2, row.player().toString());
                 ps.setString(3, row.profileKey());
                 ps.setDouble(4, row.totalXp());
-                ps.executeUpdate();
+                if (ps.executeUpdate() > 0) {
+                    return; // the starting point is the XP they have now, all of it included
+                }
+            }
+            if (row.offSeasonXp() != 0) {
+                try (PreparedStatement ps = c.prepareStatement("UPDATE " + t("season_base")
+                        + " SET base_xp = base_xp + ? WHERE season_id = ? AND player_uuid = ? AND profile_key = ?")) {
+                    ps.setDouble(1, row.offSeasonXp());
+                    ps.setLong(2, season.id());
+                    ps.setString(3, row.player().toString());
+                    ps.setString(4, row.profileKey());
+                    ps.executeUpdate();
+                }
             }
         }
     }

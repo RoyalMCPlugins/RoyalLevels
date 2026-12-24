@@ -85,4 +85,21 @@ class LevelDataTest {
         data.bonus(Double.POSITIVE_INFINITY);
         assertEquals(50.0, data.bonus());
     }
+
+    @Test
+    void totalRoundTripsAndIsAbsentInOlderValues() {
+        assertNull(LevelData.decode("1;b=0.0;l=3;p=3;s=1;k=;t=mining:5.0").total());
+        LevelData data = LevelData.fresh();
+        data.total(1250.5);
+        assertEquals(1250.5, LevelData.decode(data.encode()).total());
+    }
+
+    @Test
+    void aDamagedValueStillGivesItsPaidRecord() {
+        String damaged = "1;b=0.0;l=12;p=11;s=1;k=;t=mining:oops";
+        assertNull(LevelData.decode(damaged));
+        assertEquals(11, LevelData.salvagePaid(damaged));
+        assertEquals(0, LevelData.salvagePaid("garbage"));
+        assertEquals(0, LevelData.salvagePaid(null));
+    }
 }
