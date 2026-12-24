@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -14,11 +15,12 @@ import java.util.regex.Pattern;
  * track would leak progress between profiles when a track file is removed. Track values whose file is
  * gone are kept, so putting the file back restores them.
  *
- * <p>Format: {@code 1;b=<bonus>;l=<level>;p=<paid>;s=<0|1>;t=<id>:<value>,<id>:<value>}.
+ * <p>Format: {@code 1;b=<bonus>;l=<level>;p=<paid>;s=<0|1>;n=<total>;k=<id>,<id>;t=<id>:<value>,<id>:<value>}.
  */
 public final class LevelData {
 
     private static final Pattern ID = Pattern.compile("[a-z0-9_]{1,100}");
+    private static final Pattern PAID = Pattern.compile(";p=(\\d{1,9})(?:;|$)");
 
     private final Map<String, Double> values = new TreeMap<>();
     private final Set<String> seen = new TreeSet<>();
@@ -26,6 +28,7 @@ public final class LevelData {
     private int level;
     private int paid;
     private boolean seeded;
+    private Double total;
 
     public static LevelData fresh() {
         return new LevelData();
@@ -106,12 +109,35 @@ public final class LevelData {
         this.seeded = seeded;
     }
 
+    /** The total XP last worked out for this profile, or null when it was saved by a version that did not keep it. */
+    public Double total() {
+        return total;
+    }
+
+    public void total(double total) {
+        if (Double.isFinite(total)) {
+            this.total = total;
+        }
+    }
+
+    /**
+     * The paid record out of a value that {@link #decode} refuses, or 0. A profile that is reset because its
+     * value is damaged keeps it, so its level-up effects do not run a second time.
+     */
+    public static int salvagePaid(String raw) {
+        Matcher matcher = PAID.matcher(raw == null ? "" : raw);
+        return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
+    }
+
     public String encode() {
         StringBuilder out = new StringBuilder("1");
         out.append(";b=").append(bonus);
         out.append(";l=").append(level);
         out.append(";p=").append(paid);
         out.append(";s=").append(seeded ? 1 : 0);
+        if (total != null) {
+            out.append(";n=").append(total);
+        }
         out.append(";k=").append(String.join(",", seen));
         out.append(";t=");
         boolean first = true;
@@ -151,6 +177,7 @@ public final class LevelData {
                     case "b" -> data.bonus(Double.parseDouble(value));
                     case "l" -> data.level(Integer.parseInt(value));
                     case "p" -> data.paid(Integer.parseInt(value));
+                    case "n" -> data.total(Double.parseDouble(value));
                     case "s" -> data.seeded(value.equals("1"));
                     case "k" -> {
                         if (value.isEmpty()) {

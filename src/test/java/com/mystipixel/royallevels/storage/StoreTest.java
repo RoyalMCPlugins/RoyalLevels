@@ -124,4 +124,49 @@ class StoreTest {
         assertTrue(next.id() > season.id());
         assertTrue(store.seasonGains(next.id()).isEmpty());
     }
+
+    @Test
+    void aFormerCoopMemberLeavesTheBoardsAndKeepsTheirSeasonStart() throws Exception {
+        save(alice, "coop", false, 100);
+        save(bob, "coop", false, 50);
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, "coop", false, 160);
+        db.tx().inTransaction(tx -> {
+            store.hideProfile(tx, alice, "coop");
+            return null;
+        });
+        assertEquals(Map.of(bob, 50.0), store.bestTotals(false));
+        assertTrue(store.seasonGains(season.id()).isEmpty());
+        // back in the coop: the next load writes the row, and the gain counts from the season start
+        save(alice, "coop", false, 160);
+        assertEquals(60.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    private void save(UUID player, double xp, double offSeason) throws Exception {
+        db.tx().inTransaction(tx -> {
+            store.saveProfile(tx, new ProfileRow(player, "main", "p", false, 0, xp, offSeason));
+            return null;
+        });
+    }
+
+    @Test
+    void xpFromConfigOrAdminsDoesNotCountAsSeasonProgress() throws Exception {
+        save(alice, 100, 0);
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        // a new track backfills 500, and 40 is earned by playing
+        save(alice, 640, 500);
+        assertEquals(40.0, store.seasonGains(season.id()).get(alice));
+        // that track is removed again: the gain stays
+        save(alice, 140, -500);
+        assertEquals(40.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    @Test
+    void aProfileFirstSeenDuringASeasonStartsAtItsXpWithoutAShift() throws Exception {
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, 500, 500);
+        assertTrue(store.seasonGains(season.id()).isEmpty());
+        save(alice, 530, 0);
+        assertEquals(30.0, store.seasonGains(season.id()).get(alice));
+    }
 }

@@ -20,6 +20,7 @@ import java.util.UUID
  * - With it, the profile id comes from `RoyalSkyblockApi.activeProfileId` (newer versions) or the
  *   `%royalskyblock_profile_id%` placeholder. No id means the profile is still loading, and nothing is
  *   read or written until there is one.
+ * - The coop member removed event (newer versions) takes a former member's line for that coop off the boards.
  * - The profile switched and deleted events (newer versions) make a switch take effect at once; older
  *   versions are covered by a check every two seconds.
  */
@@ -54,6 +55,14 @@ object ProfileHook {
             val id = event.javaClass.getMethod("getProfileId").invoke(event) as? UUID
             if (id != null) {
                 LevelService.profileDeleted(id.toString())
+            }
+        }
+        // a member who left, was kicked or voted out keeps no line for that coop on the boards
+        listen("com.mystipixel.royalskyblock.api.CoopMemberRemoveEvent") { event ->
+            val id = event.javaClass.getMethod("getProfileId").invoke(event) as? UUID
+            val member = event.javaClass.getMethod("getMember").invoke(event) as? UUID
+            if (id != null && member != null) {
+                LevelService.coopMemberRemoved(member, id.toString())
             }
         }
         hasEvents = switched && deleted

@@ -1,7 +1,9 @@
 package com.mystipixel.royallevels
 
+import com.mystipixel.royalcommon.config.Yaml
 import com.mystipixel.royalcommon.storage.DbExecutor
 import com.mystipixel.royalcommon.storage.MainThread
+import com.mystipixel.royalcommon.util.Startup
 import com.mystipixel.royallevels.api.RoyalLevelsApi
 import com.mystipixel.royallevels.commands.CommandLevel
 import com.mystipixel.royallevels.commands.CommandRoyalLevels
@@ -25,6 +27,7 @@ import com.willfp.libreforge.loader.configs.ConfigCategory
 import org.bukkit.event.Listener
 import java.sql.SQLException
 import java.time.Duration
+import java.util.logging.Level
 
 lateinit var plugin: RoyalLevelsPlugin
     internal set
@@ -39,6 +42,15 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     private var database: Database? = null
     private var executor: DbExecutor? = null
     private var store: Store? = null
+
+    /** How many parts of the last reload failed; the console says which. */
+    var reloadProblems = 0
+        internal set
+
+    // config.yml was broken at startup and the plugin was disabled; eco still finishes its own enable steps
+    private var stopped = false
+
+    private class BadConfigException(message: String) : Exception(message)
 
     init {
         plugin = this
@@ -57,6 +69,14 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     )
 
     override fun handleEnable() {
+        // A config.yml that is not valid YAML reads as empty. Running on that would use the default curve and
+        // SQLite, and levels raised by the wrong curve stay raised, so stop before anything is registered.
+        Yaml.problem(dataFolder.resolve("config.yml"), "config.yml")?.let { problem ->
+            stopped = true
+            Startup.fail(this, "Could not start", BadConfigException(problem))
+            return
+        }
+
         Elements.register()
         RewardLayer.register()
 
@@ -79,13 +99,26 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     }
 
     override fun handleReload() {
-        LevelSettings.reload()
-        Menus.reload()
-        Boards.reload()
-        LevelService.onReload()
+        if (stopped) return
+        reloadProblems = 0
+        // each step on its own: a mistake in a menu must not leave online players unread
+        step("config.yml") { LevelSettings.reload() }
+        step("the menus") { Menus.reload() }
+        step("the leaderboards") { Boards.reload() }
+        step("online players") { LevelService.onReload() }
+    }
+
+    private fun step(what: String, run: () -> Unit) {
+        try {
+            run()
+        } catch (e: Exception) {
+            reloadProblems++
+            logger.log(Level.SEVERE, "Could not reload $what", e)
+        }
     }
 
     override fun createTasks() {
+        if (stopped) return
         LevelService.startTasks()
     }
 
