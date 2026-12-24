@@ -1,5 +1,6 @@
 package com.mystipixel.royallevels.seasons
 
+import com.mystipixel.royalcommon.config.Yaml
 import com.mystipixel.royallevels.core.SeasonCalendar
 import com.mystipixel.royallevels.hooks.Boards
 import com.mystipixel.royallevels.hooks.ProfileHook
@@ -70,11 +71,19 @@ object Seasons {
     // which a reload would cancel.
     private val claimed = ConcurrentHashMap<UUID, Claimed>()
 
+    private var loaded = false
+
     // look for rewards of everyone online on the next tick of the task below
     @Volatile
     private var recheck = false
 
     fun reload() {
+        // a file that is not valid YAML reads as empty, and a season that ended meanwhile would reward nobody
+        if (loaded && Yaml.problem(plugin.dataFolder.resolve("config.yml"), "config.yml") != null) {
+            plugin.logger.severe("config.yml is not valid YAML; keeping the last good season-rewards and seasons.")
+            return
+        }
+        loaded = true
         rewards = plugin.configYml.getSubsections("season-rewards").mapIndexed { index, config ->
             val chain = Effects.compileChain(
                 config.getSubsections("effects"),
@@ -159,7 +168,7 @@ object Seasons {
                 val seasons = store.seasons(tx)
                 val action = SeasonCalendar.decide(
                     entries,
-                    seasons.map { SeasonCalendar.Started(it.name(), it.startedAt(), it.active()) },
+                    seasons.map { SeasonCalendar.Started(it.name(), it.startedAt(), it.endedAt()) },
                     store.now(tx)
                 )
                 val start = action.start()
@@ -184,15 +193,20 @@ object Seasons {
 
     /** A season started or ended: the boards, the list of seasons and the rewards follow. Any thread. */
     fun changed() {
-        Boards.refreshAll()
         refreshKnown()
-        recheck = true
     }
 
     private fun refreshKnown() {
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("list seasons") {
-            known = store.database().tx().inTransaction { tx -> store.seasons(tx) }
+            val old = known
+            val now = store.database().tx().inTransaction { tx -> store.seasons(tx) }
+            known = now
+            if (old != now) {
+                // possibly by another server that shares the database: winners online here get their reward too
+                recheck = true
+                Boards.refreshAll()
+            }
         }
     }
 
@@ -218,6 +232,11 @@ object Seasons {
             }
             val claim = store.database().tx().inTransaction { tx ->
                 store.claimRewards(tx, uuid, profile, ProfileHook.DEFAULT, payable)
+            }
+            for (result in claim.now()) {
+                // marked as given from here on, so if the server crashes in the next second this line is the trace
+                plugin.logger.info("Season '${result.season()}': giving $uuid the reward for position " +
+                        "${result.position()} on profile $profile.")
             }
             if (claim.now().isNotEmpty() || (tellWaiting && claim.elsewhere().isNotEmpty())) {
                 claimed[uuid] = Claimed(profile, claim)
@@ -257,7 +276,6 @@ object Seasons {
             return
         }
         player.sendMessage(message("season-reward", result))
-        plugin.logger.info("Season '${result.season()}': ${player.name} gets the reward for position ${result.position()}.")
         val values = listOf(
             NamedValue("position", result.position()),
             NamedValue("season", result.season()),
@@ -279,6 +297,7 @@ object Seasons {
         if (results.isEmpty()) {
             return
         }
+        plugin.logger.info("Season reward of $uuid put back: they left or changed profile. It waits for them.")
         plugin.dbExecutor()?.submit("season rewards") { putBack(store, uuid, results) }
     }
 

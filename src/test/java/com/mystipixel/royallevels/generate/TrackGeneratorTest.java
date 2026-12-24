@@ -108,8 +108,8 @@ class TrackGeneratorTest {
         file("EcoSkills/skills/farming.yml", "name: Farming\nxp-requirements: [ 50 ]\n");
         Result result = run(Set.of("EcoSkills"));
         assertEquals(1, result.total());
-        assertEquals(1, result.problems().size());
-        assertTrue(result.problems().getFirst().startsWith("EcoSkills/skills/mining.yml"));
+        assertEquals(1, result.leftOut().size());
+        assertTrue(result.leftOut().getFirst().startsWith("EcoSkills/skills/mining.yml"));
     }
 
     @Test
@@ -130,15 +130,14 @@ class TrackGeneratorTest {
     @Test
     void theFreeFirstLevelOfAPluginPaysNothing() throws Exception {
         file("RoyalSkyblock/bank.yml", "levels:\n  1:\n    name: A\n  2:\n    name: B\n  3:\n    name: C\n");
-        file("RoyalSkyblock/extensions/RoyalGarden/levels.yml", "enabled: true\nmax-level: 15\n");
+        file("RoyalBank/config.yml", "levels:\n  1:\n    name: A\n");
         file("RoyalSacks/sacks/mining.yml", "display: \"&7Mining Sack\"\nicon: stone\ntiers:\n  small:\n    capacity: 1\n"
                 + "  large:\n    cost:\n      coins: 5\n");
         file("RoyalContests/crops.yml", "crops:\n  wheat:\n    display-name: Wheat\n");
-        Result result = run(Set.of("RoyalSkyblock", "RoyalSacks", "RoyalContests"));
+        Result result = run(Set.of("RoyalSkyblock", "RoyalBank", "RoyalSacks", "RoyalContests"));
         assertEquals("%tier% + 1", read("tracks/progress/bank_level.yml").getString("tier-formula"));
         assertEquals(2, read("tracks/progress/bank_level.yml").getInt("max-tier"));
         assertEquals("%royalskyblock_bank_level%", read("tracks/progress/bank_level.yml").getString("value"));
-        assertEquals(14, read("tracks/progress/garden_level.yml").getInt("max-tier"));
         assertEquals(1, read("tracks/progress/sack_mining.yml").getInt("max-tier"));
         assertEquals("%royalskyblock_level%", read("tracks/progress/island_level.yml").getString("value"));
         // contests count per player, so with profiles they would pay again on every new one
@@ -159,10 +158,27 @@ class TrackGeneratorTest {
     }
 
     @Test
-    void aGardenWithLevelsOffGetsNoLevelTrack() throws Exception {
-        file("RoyalSkyblock/extensions/RoyalGarden/levels.yml", "enabled: false\n");
-        run(Set.of("RoyalSkyblock"));
-        assertFalse(Files.exists(plugins.resolve("RoyalLevels/tracks/progress/garden_level.yml")));
-        assertTrue(Files.exists(plugins.resolve("RoyalLevels/tracks/progress/garden_visitors.yml")));
+    void aPetThatCanBeHandedAroundGetsNoTrack() throws Exception {
+        file("EcoPets/pets/tiger.yml", "name: Tiger\nlevel-xp-requirements: [ 50 ]\nspawn-egg:\n  withdrawable: true\n");
+        file("EcoPets/pets/bear.yml", "name: Bear\nlevel-xp-requirements: [ 50 ]\nspawn-egg:\n  withdrawable: false\n");
+        Result result = run(Set.of("EcoPets"));
+        assertEquals(1, result.total());
+        assertTrue(result.leftOut().getFirst().endsWith("tiger"));
+        assertFalse(Files.exists(plugins.resolve("RoyalLevels/tracks/pets/pet_tiger.yml")));
+    }
+
+    @Test
+    void anotherNameForTheSameNumberCountsAsWatched() throws Exception {
+        file("EcoJobs/jobs/miner.yml", "name: Miner\nlevel-xp-requirements: [ 50 ]\n");
+        file("RoyalLevels/tracks/mine.yml", "value: \"%ecojobs_miner_level%\"\n");
+        file("RoyalLevels/tracks/isle.yml", "value: \"%royalskyblock_level_raw%\"\n");
+        assertEquals(0, run(Set.of("EcoJobs", "RoyalSkyblock")).total());
+    }
+
+    @Test
+    void theMaxLevelCapsAListOfRequirements() throws Exception {
+        file("EcoSkills/skills/mining.yml", "name: Mining\nxp-requirements: [ 1, 2, 3, 4 ]\nmax-level: 2\n");
+        run(Set.of("EcoSkills"));
+        assertEquals(2, read("tracks/skills/skill_mining.yml").getInt("max-tier"));
     }
 }

@@ -148,6 +148,7 @@ object CommandLevel : PluginCommand(
             val executor = levels.dbExecutor() ?: return
             answerLater(sender, executor.submit("season standings", Callable {
                 store.database().tx().inTransaction { tx -> store.results(tx, season, (page - 1) * 10, 10) }
+                    .ifEmpty { store.oldResults(season, (page - 1) * 10, 10) }
             })) { results, error ->
                 if (results == null) {
                     plugin.logger.warning("Could not read the standings of '${season.name()}': ${error?.message}")
@@ -158,7 +159,7 @@ object CommandLevel : PluginCommand(
                     plugin.langYml.getString("season-top-line-format")
                         .replace("%xp%", it.xp().pretty())
                         .replace("%rank%", it.position().toString())
-                        .replace("%player%", it.name())
+                        .replace("%player%", it.name().ifEmpty { Bukkit.getOfflinePlayer(it.player()).savedDisplayName })
                 }, season.name())
             }
         }

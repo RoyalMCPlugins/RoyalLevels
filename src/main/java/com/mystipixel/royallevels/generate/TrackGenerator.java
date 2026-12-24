@@ -37,7 +37,6 @@ public final class TrackGenerator {
         PETS("1"),
         MINIONS("2"),
         ISLAND("5"),
-        GARDEN("10"),
         BANK("10"),
         SACKS("5"),
         CONTESTS("5");
@@ -67,9 +66,9 @@ public final class TrackGenerator {
      * @param written  track files written, by source; a source with nothing to write is there with 0
      * @param groups   ids of the group files written
      * @param existing how many things already had a track
-     * @param problems files that could not be read, as lines for the console
+     * @param leftOut  what got no track and why, as lines for the console
      */
-    public record Result(Map<Source, Integer> written, List<String> groups, int existing, List<String> problems) {
+    public record Result(Map<Source, Integer> written, List<String> groups, int existing, List<String> leftOut) {
 
         public int total() {
             return written.values().stream().mapToInt(Integer::intValue).sum();
@@ -102,7 +101,8 @@ public final class TrackGenerator {
     private final Set<String> upgradesCounted = new HashSet<>();
     private final Map<Source, Integer> written = new LinkedHashMap<>();
     private final List<String> groupsWritten = new ArrayList<>();
-    private final List<String> problems = new ArrayList<>();
+    private final List<String> leftOut = new ArrayList<>();
+    private final List<String> lentPets = new ArrayList<>();
     private int existing;
 
     /**
@@ -137,16 +137,11 @@ public final class TrackGenerator {
             case PETS -> installed.test("EcoPets");
             case MINIONS -> installed.test("EcoMinions");
             case ISLAND -> installed.test("RoyalSkyblock");
-            case GARDEN -> installed.test("RoyalSkyblock") && Files.isRegularFile(gardenLevels());
             case BANK -> installed.test("RoyalBank") || installed.test("RoyalSkyblock");
             case SACKS -> installed.test("RoyalSacks");
             // RoyalContests counts per player, not per profile, so every new profile would be paid for old contests
             case CONTESTS -> installed.test("RoyalContests") && !installed.test("RoyalSkyblock");
         };
-    }
-
-    private Path gardenLevels() {
-        return plugins.resolve("RoyalSkyblock/extensions/RoyalGarden/levels.yml");
     }
 
     /** Writes the missing tracks of the given sources. Use a new generator for every run. */
@@ -169,13 +164,16 @@ public final class TrackGenerator {
                 case ISLAND -> track(source, "island_level", "&aIsland Level", "grass_block",
                         "Raise your island level to progress.", "%royalskyblock_level%", null,
                         List.of("tier-formula: \"%tier% * 10\"", "max-tier: 50"));
-                case GARDEN -> garden();
                 case BANK -> bank();
                 case SACKS -> sacks();
                 case CONTESTS -> contests();
             }
         }
-        return new Result(written, groupsWritten, existing, problems);
+        if (!lentPets.isEmpty()) {
+            leftOut.add("pets that can be withdrawn as an item keep their level in it, so one pet could pay every player "
+                    + "who holds it: " + String.join(", ", lentPets));
+        }
+        return new Result(written, groupsWritten, existing, leftOut);
     }
 
     // ---- what is there already ----
@@ -191,7 +189,11 @@ public final class TrackGenerator {
             }
             var placeholders = PLACEHOLDER.matcher(track.getString("value", ""));
             while (placeholders.find()) {
-                watched.add(placeholders.group().toLowerCase(Locale.ROOT));
+                String placeholder = placeholders.group().toLowerCase(Locale.ROOT);
+                watched.add(placeholder);
+                // other names for the same number
+                watched.add(placeholder.replaceFirst("^(%eco(?:jobs|pets)_.+)_level%$", "$1%")
+                        .replaceFirst("^%royalskyblock_level_raw%$", "%royalskyblock_level%"));
             }
             for (Map<?, ?> method : track.getMapList("count-methods")) {
                 if ("minion_upgrade".equals(method.get("trigger")) && method.get("filters") instanceof Map<?, ?> filters) {
@@ -217,8 +219,16 @@ public final class TrackGenerator {
             // jobs and pets begin at level 1, so their list starts with the cost of level 2
             boolean fromOne = source != Source.SKILLS;
             int listed = config.getList(requirements, List.of()).size();
-            int levels = listed == 0 || config.contains("xp-formula")
-                    ? config.getInt("max-level", UNLIMITED_LEVELS) : fromOne ? listed + 1 : listed;
+            int levels;
+            if (listed == 0 || config.contains("xp-formula")) {
+                levels = config.getInt("max-level", UNLIMITED_LEVELS);
+            } else {
+                levels = Math.min(fromOne ? listed + 1 : listed, config.getInt("max-level", Integer.MAX_VALUE));
+            }
+            if (source == Source.PETS && config.getBoolean("spawn-egg.withdrawable")) {
+                lentPets.add(id);
+                continue;
+            }
             track(source, prefix + "_" + id, name(config.getString("name"), id, colour),
                     config.getString(iconKey, defaultIcon), "Level this up to progress.",
                     "%" + placeholder + "_" + id + "%", trigger,
@@ -291,21 +301,9 @@ public final class TrackGenerator {
         return upgrade.getString("name");
     }
 
-    private void garden() throws IOException {
-        YamlConfiguration levels = load(gardenLevels());
-        // with garden levels off, RoyalGarden shows everyone the highest level
-        if (levels != null && levels.getBoolean("enabled", true)) {
-            int amounts = levels.getList("xp.amounts", List.of()).size();
-            int max = amounts > 0 ? amounts + 1 : levels.getInt("max-level", 15);
-            track(Source.GARDEN, "garden_level", "&2Garden Level", "wheat_seeds",
-                    "Raise your garden level to progress.", "%royalgarden_level%", null, pastTheFirst(max));
-        }
-        track(Source.GARDEN, "garden_visitors", "&2Garden Visitors", "emerald", "Serve garden visitors to progress.",
-                "%royalgarden_visitors_served%", null, amounts(1, 10, 25, 50, 100, 250, 500));
-    }
-
     private void bank() throws IOException {
-        boolean own = installed.test("RoyalBank");
+        // RoyalBank has one account per player, RoyalSkyblock's bank one per profile
+        boolean own = !installed.test("RoyalSkyblock");
         Path file = plugins.resolve(own ? "RoyalBank/config.yml" : "RoyalSkyblock/bank.yml");
         YamlConfiguration config = Files.isRegularFile(file) ? load(file) : null;
         ConfigurationSection levels = config == null ? null : config.getConfigurationSection("levels");
@@ -496,7 +494,7 @@ public final class TrackGenerator {
             config.loadFromString(Files.readString(file));
             return config;
         } catch (IOException | InvalidConfigurationException e) {
-            problems.add(plugins.relativize(file).toString().replace('\\', '/') + " could not be read, so it is left out");
+            leftOut.add(plugins.relativize(file).toString().replace('\\', '/') + " could not be read");
             return null;
         }
     }

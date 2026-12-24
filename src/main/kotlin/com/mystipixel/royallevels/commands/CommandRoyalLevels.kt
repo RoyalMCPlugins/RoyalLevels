@@ -289,14 +289,14 @@ object CommandRoyalLevels : PluginCommand(
                 sender.sendMessage(message("generate-failed"))
                 return
             }
-            result.problems().forEach { levels.logger.warning("generate: $it") }
+            result.leftOut().forEach { levels.logger.warning("generate, left out: $it") }
             for ((source, amount) in result.written()) {
                 sender.sendMessage(message("generated-source", "%source%" to source.id(), "%amount%" to amount.toString()))
             }
             sender.sendMessage(message("generated", "%amount%" to result.total().toString(),
                 "%existing%" to result.existing().toString()))
-            if (result.problems().isNotEmpty()) {
-                sender.sendMessage(message("generate-problems", "%amount%" to result.problems().size.toString()))
+            if (result.leftOut().isNotEmpty()) {
+                sender.sendMessage(message("generate-left-out"))
             }
         }
 
@@ -362,9 +362,10 @@ object CommandRoyalLevels : PluginCommand(
                     else -> sender.sendMessage(message("season-info", "%season%" to season.name(),
                         "%date%" to SimpleDateFormat("yyyy-MM-dd HH:mm").format(Date(season.startedAt()))))
                 }
-                if (action == "start" || action == "end") {
-                    Seasons.changed()
-                }
+            }
+            if (action == "start" || action == "end") {
+                // from the change itself, so it also happens when the console gave up waiting
+                future.whenComplete { _: Season?, _: Throwable? -> Seasons.changed() }
             }
             answerLater(sender, future, answer)
         }

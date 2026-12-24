@@ -6,6 +6,7 @@ import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** The plugin itself: inside a command, `plugin` is the plain EcoPlugin the command was made with. */
 internal val levels get() = plugin
@@ -23,6 +24,10 @@ internal fun <T> answerLater(sender: CommandSender, future: CompletableFuture<T>
     }
     val result = try {
         future.get(10, TimeUnit.SECONDS) to null
+    } catch (_: TimeoutException) {
+        // it is still queued and may well go through, so this is not a failure
+        sender.sendMessage(plugin.langYml.getMessage("storage-slow"))
+        return
     } catch (e: Exception) {
         null to (e.cause ?: e)
     }

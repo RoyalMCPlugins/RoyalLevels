@@ -10,7 +10,11 @@ public final class SeasonCalendar {
     }
 
     /** A season that was started, by the calendar or by an admin. */
-    public record Started(String name, long startedAt, boolean active) {
+    public record Started(String name, long startedAt, Long endedAt) {
+
+        public boolean active() {
+            return endedAt == null;
+        }
     }
 
     /** What to do now. Starting a season ends the running one, so only one of the two is ever set. */
@@ -40,7 +44,7 @@ public final class SeasonCalendar {
         if (due != null) {
             Entry entry = due;
             boolean done = seasons.stream().anyMatch(s -> s.name().equalsIgnoreCase(entry.name())
-                    && (s.active() || s.startedAt() >= entry.start()));
+                    && (s.active() || s.endedAt() > entry.start()));
             if (!done && (active == null || active.startedAt() < entry.start())) {
                 return new Action(entry, false);
             }

@@ -24,21 +24,27 @@ class SeasonCalendarTest {
     void startsAndEndsOnTime() {
         assertEquals(Action.NOTHING, at(99));
         assertEquals(new Action(winter, false), at(100));
-        assertEquals(Action.NOTHING, at(150, new Started("Winter", 100, true)));
-        assertEquals(new Action(null, true), at(200, new Started("Winter", 100, true)));
-        assertEquals(Action.NOTHING, at(250, new Started("Winter", 100, false)));
+        assertEquals(Action.NOTHING, at(150, new Started("Winter", 100, null)));
+        assertEquals(new Action(null, true), at(200, new Started("Winter", 100, null)));
+        assertEquals(Action.NOTHING, at(250, new Started("Winter", 100, 200L)));
     }
 
     @Test
     void aSeasonWithoutAnEndGivesWayToTheNext() {
-        Started running = new Started("Spring", 300, true);
+        Started running = new Started("Spring", 300, null);
         assertEquals(Action.NOTHING, at(499, running));
         assertEquals(new Action(summer, false), at(500, running));
     }
 
     @Test
     void aSeasonAnAdminEndedEarlyStaysEnded() {
-        assertEquals(Action.NOTHING, at(150, new Started("winter", 101, false)));
+        assertEquals(Action.NOTHING, at(150, new Started("winter", 101, 140L)));
+    }
+
+    @Test
+    void soDoesOneThatWasStartedByHandBeforeItsDate() {
+        assertEquals(Action.NOTHING, at(150, new Started("Winter", 80, 140L)));
+        assertEquals(new Action(winter, false), at(150, new Started("Winter", 80, 90L)));
     }
 
     @Test
@@ -50,20 +56,20 @@ class SeasonCalendarTest {
 
     @Test
     void aSeasonStartedByHandIsLeftAloneUntilALaterOneIsDue() {
-        assertEquals(Action.NOTHING, at(150, new Started("Event", 120, true)));
-        assertEquals(new Action(spring, false), at(300, new Started("Event", 120, true)));
+        assertEquals(Action.NOTHING, at(150, new Started("Event", 120, null)));
+        assertEquals(new Action(spring, false), at(300, new Started("Event", 120, null)));
     }
 
     @Test
     void aClockThatIsSlightlyBehindDoesNotStartItTwice() {
-        assertEquals(Action.NOTHING, at(101, new Started("Winter", 99, true)));
+        assertEquals(Action.NOTHING, at(101, new Started("Winter", 99, null)));
     }
 
     @Test
     void lastYearsSeasonOfTheSameNameDoesNotCount() {
-        assertEquals(new Action(winter, false), at(100, new Started("Winter", 10, false)));
+        assertEquals(new Action(winter, false), at(100, new Started("Winter", 10, 50L)));
         // nor does last year's end date end this year's season
         List<Entry> both = List.of(new Entry("Winter", 10, 50L), new Entry("Winter", 100, 200L));
-        assertEquals(Action.NOTHING, SeasonCalendar.decide(both, List.of(new Started("Winter", 100, true)), 150));
+        assertEquals(Action.NOTHING, SeasonCalendar.decide(both, List.of(new Started("Winter", 100, null)), 150));
     }
 }

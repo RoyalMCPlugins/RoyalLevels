@@ -474,7 +474,6 @@ generate:
   pets: 1
   minions: 2
   island: 5 # A tier is 10 island levels
-  garden: 10
   bank: 10
   sacks: 5
   contests: 5

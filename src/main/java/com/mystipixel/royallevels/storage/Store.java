@@ -456,6 +456,23 @@ public final class Store {
         return seasonGains(season.id());
     }
 
+    /** A page of a season that ended before final standings were written, from its gains. Names are left empty. */
+    public List<SeasonResult> oldResults(Season season, int offset, int limit) throws SQLException {
+        boolean written = !db.tx().inTransaction(tx -> results(tx, season, 0, 1)).isEmpty();
+        if (written) {
+            return List.of(); // just a page past the end
+        }
+        List<Map.Entry<UUID, Double>> gains = new ArrayList<>(seasonGains(season.id()).entrySet());
+        gains.sort(Map.Entry.<UUID, Double>comparingByValue().reversed()
+                .thenComparing(entry -> entry.getKey().toString()));
+        List<SeasonResult> out = new ArrayList<>();
+        for (int i = offset; i < Math.min(gains.size(), offset + limit); i++) {
+            out.add(new SeasonResult(season.id(), season.name(), gains.get(i).getKey(), "", "", i + 1,
+                    gains.get(i).getValue()));
+        }
+        return out;
+    }
+
     /** The season to rank: the running one, else the last one. Null when there has never been one. */
     public Season seasonForBoard() throws SQLException {
         return db.tx().inTransaction(tx -> {
