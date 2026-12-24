@@ -18,6 +18,17 @@ class Session(val uuid: UUID) {
     /** The per-player record of paid level-up effects (level-up-effects-per-player). */
     var paidPlayer = 0
 
+    /**
+     * Whether [paidPlayer] came from the database. While it did not (database down or unreadable),
+     * level-up effects are held back, because a new profile would otherwise pay them a second time.
+     */
+    var paidKnown = false
+
+    /** The highest [paidPlayer] the database confirmed, and whether a write or read is on its way. */
+    var paidSaved = 0
+    var paidSaving = false
+    var paidReading = false
+
     var totalXp = 0.0
     var rewardLevels: Map<String, Int> = emptyMap()
 

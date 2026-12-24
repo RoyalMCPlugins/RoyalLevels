@@ -5,6 +5,7 @@ import com.mystipixel.royallevels.api.event.PlayerLevelUpEvent
 import com.mystipixel.royallevels.api.event.PlayerLevelXpGainEvent
 import com.mystipixel.royallevels.api.event.PlayerTrackTierUpEvent
 import com.mystipixel.royallevels.core.LevelData
+import com.mystipixel.royallevels.core.PayPlan
 import com.mystipixel.royallevels.core.Numbers
 import com.mystipixel.royallevels.hooks.Boards
 import com.mystipixel.royallevels.hooks.ProfileHook
@@ -94,6 +95,7 @@ object LevelService : Listener {
         val session = sessions.remove(event.player.uniqueId) ?: return
         session.token++
         flushRow(event.player, session)
+        flushPaid(event.player, session)
     }
 
     /** RoyalSkyblock moved the player to another profile: forget everything and load the new one. */
@@ -159,18 +161,19 @@ object LevelService : Listener {
                 plugin.scheduler.global().run {
                     if (error != null) {
                         plugin.logger.warning("Could not read ${player.name}'s paid level-up effects (${error.message}); " +
-                                "using the profile's own record this session.")
+                                "their level-up effects are held back until it can be read.")
                     }
-                    finishLoad(player, session, token, key, ironman, data, paid ?: data.paid())
+                    finishLoad(player, session, token, key, ironman, data, paid)
                 }
             }
         } else {
-            finishLoad(player, session, token, key, ironman, data, data.paid())
+            finishLoad(player, session, token, key, ironman, data, null)
         }
     }
 
+    /** [paid] is the per-player record from the database, or null when it was not read. */
     private fun finishLoad(player: Player, session: Session, token: Int, key: String, ironman: Boolean,
-                           data: LevelData, paid: Int) {
+                           data: LevelData, paid: Int?) {
         if (session.token != token || !player.isOnline || sessions[player.uniqueId] !== session) {
             return
         }
@@ -182,14 +185,56 @@ object LevelService : Listener {
         session.profile = key
         session.ironman = ironman
         session.data = data
-        // the profile's own record is a lower bound: those levels were paid, whatever the table says
-        // (a deleted or moved database, a session with the database down, the setting just switched on)
-        session.paidPlayer = maxOf(paid, data.paid())
+        applyPaid(player, session, paid)
         session.totalXp = totalXp(data)
         session.rewardLevels = LevelSettings.rewardLevels(data.level())
         player.toDispatcher().updateHolders()
         session.lastEncoded = data.encode()
+        // a fresh row: the table may be new, or tier-xp may have changed while they were away
+        session.rowDirty = true
         readAll(player, session)
+    }
+
+    /**
+     * Takes in the per-player record of paid level-up effects. The profile's own record is a lower bound:
+     * those levels were paid, whatever the table says (a deleted or moved database, the setting just
+     * switched on), and the table is raised to it so another profile cannot pay them again.
+     */
+    private fun applyPaid(player: Player, session: Session, paid: Int?) {
+        val data = session.data ?: return
+        if (paid == null) {
+            session.paidKnown = false
+            session.paidPlayer = data.paid()
+            return
+        }
+        session.paidKnown = true
+        session.paidSaved = maxOf(session.paidSaved, paid)
+        session.paidPlayer = maxOf(paid, data.paid())
+        flushPaid(player, session)
+    }
+
+    /** Tries again to read the per-player record of a player whose record could not be read. */
+    private fun retryPaid(player: Player, session: Session) {
+        if (!LevelSettings.snapshot.perPlayer || session.paidKnown || session.paidReading || !session.ready) {
+            return
+        }
+        val store = plugin.store() ?: return
+        val executor = plugin.dbExecutor() ?: return
+        session.paidReading = true
+        executor.submit("paid level", Callable {
+            store.database().tx().inTransaction { tx -> store.paidLevel(tx, player.uniqueId) }
+        }).whenComplete { paid: Int?, error: Throwable? ->
+            plugin.scheduler.global().run {
+                session.paidReading = false
+                if (error != null || paid == null || sessions[player.uniqueId] !== session || !session.ready
+                    || !player.isOnline || session.paidKnown) {
+                    return@run
+                }
+                applyPaid(player, session, paid)
+                // pays the levels that were held back
+                commit(player, session, emptyList(), quiet = true)
+            }
+        }
     }
 
     // ---- reading ----
@@ -427,14 +472,14 @@ object LevelService : Listener {
         val newLevel = if (settings.keepLevel) maxOf(oldLevel, computed) else computed
         data.level(newLevel)
 
-        val paidMark = if (settings.perPlayer) session.paidPlayer else data.paid()
-        val toPay = if (newLevel > paidMark) (paidMark + 1)..newLevel else IntRange.EMPTY
-        if (newLevel > data.paid()) {
-            data.paid(newLevel)
-        }
-        if (settings.perPlayer && newLevel > session.paidPlayer) {
-            session.paidPlayer = newLevel
-            savePaid(player.uniqueId, newLevel)
+        // Levels whose level-up effects have not run yet. Usually the new levels; it also takes in levels
+        // held back while the per-player record could not be read or level-up-effects did not load.
+        val canPay = !settings.levelUpEffectsBroken && (!settings.perPlayer || session.paidKnown)
+        val plan = PayPlan.of(newLevel, data.paid(), session.paidPlayer, settings.perPlayer, canPay)
+        data.paid(plan.profilePaid())
+        if (plan.playerPaid() > session.paidPlayer) {
+            session.paidPlayer = plan.playerPaid()
+            flushPaid(player, session)
         }
 
         val encoded = data.encode()
@@ -456,14 +501,14 @@ object LevelService : Listener {
         }
         commitDepth++
         try {
-            runCommitEffects(player, session, changes, quiet, summary, catchUp, oldLevel, newLevel, toPay, oldTotal, newTotal)
+            runCommitEffects(player, session, changes, quiet, summary, catchUp, oldLevel, newLevel, plan, oldTotal, newTotal)
         } finally {
             commitDepth--
         }
     }
 
     private fun runCommitEffects(player: Player, session: Session, changes: List<TierChange>, quiet: Boolean,
-                                 summary: Boolean, catchUp: Boolean, oldLevel: Int, newLevel: Int, toPay: IntRange,
+                                 summary: Boolean, catchUp: Boolean, oldLevel: Int, newLevel: Int, plan: PayPlan,
                                  oldTotal: Double, newTotal: Double) {
         // ---- effects, after the state is saved ----
         if (!quiet) {
@@ -477,12 +522,18 @@ object LevelService : Listener {
             }
         }
 
+        // levels reached earlier whose effects were held back
+        if (plan.paysAnything()) {
+            for (level in plan.firstToPay()..minOf(oldLevel, plan.lastToPay())) {
+                runLevelUpEffects(player, level)
+            }
+        }
         if (newLevel > oldLevel) {
             for (level in (oldLevel + 1)..newLevel) {
                 Bukkit.getPluginManager().callEvent(PlayerLevelUpEvent(player, level, catchUp))
                 val data2 = TriggerData(player = player, location = player.location, value = level.toDouble())
                 Elements.TriggerLevelUpOverall.dispatch(player.toDispatcher(), data2)
-                if (level in toPay) {
+                if (plan.pays(level)) {
                     runLevelUpEffects(player, level)
                 }
             }
@@ -531,7 +582,10 @@ object LevelService : Listener {
     }
 
     private fun runLevelUpEffects(player: Player, level: Int) {
-        val chain = LevelSettings.snapshot.levelUpEffects ?: return
+        val effects = LevelSettings.snapshot.levelUpEffects.filter { it.runsAt(level) }
+        if (effects.isEmpty()) {
+            return
+        }
         val values = mutableListOf(
             NamedValue("level", level),
             NamedValue("level_numeral", level.toNumeral()),
@@ -541,8 +595,10 @@ object LevelService : Listener {
         for ((key, value) in LevelSettings.placeholderValues(level)) {
             values += NamedValue(key, value)
         }
-        runChain(player, Elements.TriggerLevelUpOverall, chain,
-            TriggerData(player = player, location = player.location, value = level.toDouble()), values)
+        for (effect in effects) {
+            runChain(player, Elements.TriggerLevelUpOverall, effect.chain,
+                TriggerData(player = player, location = player.location, value = level.toDouble()), values)
+        }
     }
 
     private fun runChain(player: Player, trigger: Trigger, chain: Chain, data: TriggerData, values: List<NamedValue>) {
@@ -555,10 +611,30 @@ object LevelService : Listener {
         }
     }
 
-    private fun savePaid(uuid: UUID, level: Int) {
+    /** Writes the per-player paid record if the database has not confirmed it yet; a failed write is retried. */
+    private fun flushPaid(player: Player, session: Session) {
+        if (!session.paidKnown || session.paidSaving || session.paidPlayer <= session.paidSaved) {
+            return
+        }
         val store = plugin.store() ?: return
-        plugin.dbExecutor()?.submit("paid level") {
+        val executor = plugin.dbExecutor() ?: return
+        val level = session.paidPlayer
+        val uuid = player.uniqueId
+        session.paidSaving = true
+        executor.submit("paid level", Callable {
             store.database().tx().inTransaction { tx -> store.raisePaidLevel(tx, uuid, level) }
+            true
+        }).whenComplete { _: Boolean?, error: Throwable? ->
+            plugin.scheduler.global().run {
+                session.paidSaving = false
+                if (error == null) {
+                    session.paidSaved = maxOf(session.paidSaved, level)
+                    // raised again while this write was on its way
+                    if (sessions[uuid] === session && player.isOnline) {
+                        flushPaid(player, session)
+                    }
+                }
+            }
         }
     }
 
@@ -715,6 +791,7 @@ object LevelService : Listener {
                 session.rewardLevels = LevelSettings.rewardLevels(session.data!!.level())
                 readAll(player, session)
                 player.toDispatcher().updateHolders()
+                retryPaid(player, session)
             }
         }
     }
@@ -747,6 +824,8 @@ object LevelService : Listener {
             for (player in Bukkit.getOnlinePlayers()) {
                 val session = sessions[player.uniqueId] ?: continue
                 flushRow(player, session)
+                flushPaid(player, session)
+                retryPaid(player, session)
             }
             // queued behind the writes, so the boards re-read once they are in
             plugin.dbExecutor()?.submit("refresh leaderboards") { Boards.refreshIfChanged() }

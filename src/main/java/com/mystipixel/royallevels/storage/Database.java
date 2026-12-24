@@ -20,6 +20,8 @@ import java.util.regex.Pattern;
 public final class Database implements AutoCloseable {
 
     public static final int SCHEMA_VERSION = 1;
+    /** MySQL 8 refuses a password login over a plain connection without allowPublicKeyRetrieval. */
+    static final String DEFAULT_MYSQL_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
     private static final Pattern PREFIX = Pattern.compile("[a-z][a-z0-9_]{0,15}");
 
     private final HikariDataSource pool;
@@ -32,7 +34,22 @@ public final class Database implements AutoCloseable {
         this.prefix = prefix;
     }
 
+    /**
+     * Opens the pool and brings the schema up to date. Every failure, including Hikari's
+     * PoolInitializationException and a schema newer than this version, comes out as an SQLException.
+     */
     public static Database open(File dataFolder, ConfigurationSection config, Logger logger) throws SQLException {
+        try {
+            return openOrThrow(dataFolder, config, logger);
+        } catch (SQLException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            Throwable cause = e.getCause() != null && e.getCause().getMessage() != null ? e.getCause() : e;
+            throw new SQLException(cause.getMessage() != null ? cause.getMessage() : e.toString(), e);
+        }
+    }
+
+    private static Database openOrThrow(File dataFolder, ConfigurationSection config, Logger logger) throws SQLException {
         String type = config == null ? "sqlite" : config.getString("type", "sqlite").toLowerCase(Locale.ROOT);
         String prefix = config == null ? "rl" : config.getString("table-prefix", "rl").toLowerCase(Locale.ROOT);
         if (!PREFIX.matcher(prefix).matches()) {
@@ -46,7 +63,7 @@ public final class Database implements AutoCloseable {
             String host = my == null ? "localhost" : my.getString("host", "localhost");
             int port = my == null ? 3306 : my.getInt("port", 3306);
             String database = my == null ? "royallevels" : my.getString("database", "royallevels");
-            String props = my == null ? "useSSL=false" : my.getString("properties", "useSSL=false");
+            String props = my == null ? DEFAULT_MYSQL_PROPERTIES : my.getString("properties", DEFAULT_MYSQL_PROPERTIES);
             load("com.mysql.cj.jdbc.Driver", logger);
             hikari.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database + "?" + props);
             hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
