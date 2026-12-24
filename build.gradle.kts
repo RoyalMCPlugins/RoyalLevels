@@ -45,6 +45,7 @@ dependencies {
     testImplementation("io.papermc.paper:paper-api:26.2.build.123-stable")
     testImplementation("org.xerial:sqlite-jdbc:3.53.4.0")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
+    testImplementation("com.mysql:mysql-connector-j:26.7.0")
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.3")
 }

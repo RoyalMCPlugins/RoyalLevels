@@ -52,6 +52,12 @@ board their best Ironman profile, and the season board the most level XP gained 
 `/royallevels season start <name>`. Seasons never touch levels or rewards. `storage` in `config.yml`
 selects SQLite (default) or MySQL. Boards update every `leaderboard.update-interval` seconds (10 by default).
 
+On MySQL 8 with a password user, `storage.mysql.properties` needs `allowPublicKeyRetrieval=true` (the default
+for new installs; an existing `config.yml` keeps its own value). If the database cannot be
+opened, levels and profiles keep working, but the boards and seasons are off and, with
+`level-up-effects-per-player` on, level-up effects are held back (not lost) until a restart with the database
+reachable pays them.
+
 ## Commands
 
 | Command | Permission | |

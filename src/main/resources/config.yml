@@ -24,7 +24,7 @@ storage:
     database: royallevels
     username: root
     password: ""
-    properties: "useSSL=false"
+    properties: "useSSL=false&allowPublicKeyRetrieval=true"
     pool-size: 4
 
 leaderboard:
@@ -87,6 +87,7 @@ rewards:
 # require: %level% = 20, or require: %level% < 50, etc.
 # If you want this to run every x levels, you can use
 # every: <levels>
+# which runs it on levels x, 2x, 3x and so on (every: 5 runs on 5, 10, 15...).
 # Each level's effects run once. A player who jumps several levels at once
 # (first join, a new track added) gets the effects of every level in between.
 level-up-effects:

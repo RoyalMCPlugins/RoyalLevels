@@ -18,6 +18,21 @@ class Session(val uuid: UUID) {
     /** The per-player record of paid level-up effects (level-up-effects-per-player). */
     var paidPlayer = 0
 
+    /**
+     * Whether [paidPlayer] came from the database. While it did not (database down or unreadable),
+     * level-up effects are held back, because a new profile would otherwise pay them a second time.
+     */
+    var paidKnown = false
+
+    /**
+     * The highest [paidPlayer] sent to the database. A failed write sets [paidRetry] (from the database
+     * thread, so no main-thread task is needed that a reload could cancel) and is sent again.
+     */
+    var paidSubmitted = 0
+    @Volatile var paidConfirmed = 0
+    @Volatile var paidRetry = false
+    var paidReading = false
+
     var totalXp = 0.0
     var rewardLevels: Map<String, Int> = emptyMap()
 
