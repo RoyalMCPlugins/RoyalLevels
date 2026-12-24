@@ -13,6 +13,7 @@ import com.mystipixel.royallevels.libreforge.Elements
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
 import com.mystipixel.royallevels.rewards.Rewards
+import com.mystipixel.royallevels.seasons.Seasons
 import com.mystipixel.royallevels.storage.ProfileRow
 import com.mystipixel.royallevels.tracks.CountType
 import com.mystipixel.royallevels.tracks.Track
@@ -215,6 +216,9 @@ object LevelService : Listener {
         // a fresh row: the table may be new, or tier-xp may have changed while they were away
         session.rowDirty = true
         readAll(player, session)
+        if (session.profile == key) {
+            Seasons.check(player.uniqueId, key, tellWaiting = true)
+        }
     }
 
     /**
@@ -327,12 +331,14 @@ object LevelService : Listener {
         commit(player, session, changes, summary = summary, offSeason = changes.filter { it.quiet }.sumOf { it.xp })
     }
 
-    private fun readValue(player: Player, track: Track): Double? {
-        val expression = track.valueExpression ?: return null
-        val text = ChatColor.stripColor(PlaceholderManager.translatePlaceholders(expression, player)) ?: return null
+    /** What a track's value reads as right now: the text the placeholders gave, and its number if it is one. */
+    class Reading(val text: String, val value: Double?)
+
+    private fun read(player: Player, expression: String): Reading {
+        val text = ChatColor.stripColor(PlaceholderManager.translatePlaceholders(expression, player)) ?: ""
         val plain = Numbers.parse(text)
         if (plain.isPresent) {
-            return plain.asDouble
+            return Reading(text, plain.asDouble)
         }
         val ungrouped = Numbers.ungroup(text)
         val value = if (Numbers.isArithmetic(ungrouped)) {
@@ -340,25 +346,57 @@ object LevelService : Listener {
         } else {
             null
         }
+        return Reading(text, value)
+    }
+
+    private fun readValue(player: Player, track: Track): Double? {
+        val expression = track.valueExpression ?: return null
+        val reading = read(player, expression)
+        val value = reading.value
         if (value == null && unreadableTracks.add(track.id)) {
-            plugin.logger.warning("Track ${track.id}: its value read as '${text.take(100)}' for ${player.name}, which is " +
+            plugin.logger.warning("Track ${track.id}: its value read as '${reading.text.take(100)}' for ${player.name}, which is " +
                     "not a number, so the track does not move. Is the plugin behind $expression installed? " +
                     "(Said once per track until a reload.)")
         }
         return value
     }
 
+    /** What /royallevels inspect shows about one track. [reason] is a key of inspect.reasons in the lang file. */
+    class Inspection(val reading: Reading?, val stored: Double, val tier: Int, val reason: String)
+
+    /** Works out why a track does or does not move, without changing anything. */
+    fun inspect(player: Player, track: Track): Inspection? {
+        val data = ready(player)?.data ?: return null
+        val stored = data.value(track.id)
+        val tier = track.tierOf(stored)
+        val reading = track.valueExpression?.let { read(player, it) }
+        val value = reading?.value
+        val reason = when {
+            tier >= track.maxTier -> "complete"
+            track.hasConditions && !track.conditions.areMet(player.toDispatcher(), com.willfp.libreforge.EmptyProvidedHolder) ->
+                "conditions"
+            reading != null && value == null -> "not-a-number"
+            value != null && value < stored -> "below-highest"
+            value != null && value > stored -> "not-read-yet"
+            reading != null -> "needs-more"
+            countingPaused(player) -> "counting-paused"
+            track.config.getSubsections("count-methods").isEmpty() -> "given-only"
+            else -> "counting"
+        }
+        return Inspection(reading, stored, tier, reason)
+    }
+
     // ---- counting ----
+
+    /** Whether triggers do not count for a player right now: a disabled world, AFK, or creative mode. */
+    private fun countingPaused(player: Player): Boolean =
+        plugin.isDisabledIn(player.world)
+                || (plugin.configYml.getBool("levels.prevent-levelling-while-afk") && AFKManager.isAfk(player))
+                || player.gameMode == GameMode.CREATIVE || player.gameMode == GameMode.SPECTATOR
 
     /** A count method of a counted track fired. */
     fun countTrack(player: Player, track: Track, count: Double) {
-        if (plugin.isDisabledIn(player.world)) {
-            return
-        }
-        if (plugin.configYml.getBool("levels.prevent-levelling-while-afk") && AFKManager.isAfk(player)) {
-            return
-        }
-        if (player.gameMode == GameMode.CREATIVE || player.gameMode == GameMode.SPECTATOR) {
+        if (countingPaused(player)) {
             return
         }
         giveTrackProgress(player, track, count)
@@ -456,7 +494,7 @@ object LevelService : Listener {
         session.data = fresh
         session.totalXp = 0.0
         session.pendingRow = PendingRow()
-        deleteRow(player.uniqueId, session.profile)
+        deleteRow(player.uniqueId, session.profile, results = true)
         readAll(player, session)
         return true
     }
@@ -483,13 +521,19 @@ object LevelService : Listener {
     /** Whether the player's saved level could not be read, which only a reset repairs. */
     fun isUnreadable(player: Player): Boolean = sessions[player.uniqueId]?.unreadable != null
 
-    private fun deleteRow(uuid: UUID, key: String?) {
+    /** With [results], the profile's places in ended seasons go too. */
+    private fun deleteRow(uuid: UUID, key: String?, results: Boolean = false) {
         val store = plugin.store() ?: return
         if (key == null) {
             return
         }
         plugin.dbExecutor()?.submit("reset profile") {
-            store.database().tx().inTransaction { tx -> store.deleteProfile(tx, uuid, key) }
+            store.database().tx().inTransaction { tx ->
+                store.deleteProfile(tx, uuid, key)
+                if (results) {
+                    store.deleteResults(tx, uuid, key)
+                }
+            }
             Boards.markChanged()
         }
     }
@@ -693,6 +737,12 @@ object LevelService : Listener {
             runChain(player, Elements.TriggerLevelUpOverall, effect.chain,
                 TriggerData(player = player, location = player.location, value = level.toDouble()), values)
         }
+    }
+
+    /** Runs one entry of season-rewards for a player who finished in [position]. */
+    fun runSeasonReward(player: Player, chain: Chain, position: Int, values: List<NamedValue>) {
+        runChain(player, Elements.TriggerLevelUpOverall, chain,
+            TriggerData(player = player, location = player.location, value = position.toDouble()), values)
     }
 
     private fun runChain(player: Player, trigger: Trigger, chain: Chain, data: TriggerData, values: List<NamedValue>) {

@@ -17,7 +17,7 @@ object Tracks : RegistrableCategory<Track>("track", "tracks"), SelfLoading {
     /** Placeholder ids the plugin uses itself; a track with one of these ids gets no placeholders. */
     val RESERVED = setOf(
         "level", "level_numeral", "current_xp", "required_xp", "total_xp", "bonus_xp", "percent",
-        "percentage_progress", "prefix", "rank", "max_level", "top", "ironman", "season"
+        "percentage_progress", "prefix", "rank", "max_level", "top", "ironman", "season", "season_name"
     )
 
     private var previous: Map<String, Track> = emptyMap()
