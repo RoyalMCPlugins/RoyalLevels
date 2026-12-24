@@ -944,6 +944,7 @@ object LevelService : Listener {
             // the reload cancelled every task that was waiting, so nothing would ever clear these
             session.readScheduled = false
             session.pendingReads.clear()
+            session.paidReading = false
             if (!session.ready) {
                 scheduleLoad(player, session, JOIN_DELAY_TICKS)
                 continue
@@ -962,8 +963,6 @@ object LevelService : Listener {
                 applyRewards(session, before)
                 readAll(player, session)
                 player.toDispatcher().updateHolders()
-                // a reload cancels pending main-thread tasks, which may include a read's answer
-                session.paidReading = false
                 retryPaid(player, session)
             }
         }
