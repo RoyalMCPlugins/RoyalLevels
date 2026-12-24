@@ -6,8 +6,11 @@ import com.mystipixel.royalcommon.storage.SchemaVersion;
 import com.mystipixel.royalcommon.storage.TxRunner;
 import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
+import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -31,6 +34,30 @@ public final class Database implements AutoCloseable {
         this.pool = pool;
         this.tx = tx;
         this.prefix = prefix;
+    }
+
+    /**
+     * Opens the database that {@code storage} in config.yml asks for. The file is read here with Bukkit's own
+     * parser: eco's config, turned into a Bukkit one, does not have its nested sections, so every server used to
+     * get the default levels.db whatever the settings said.
+     */
+    public static Database openConfigured(File dataFolder, Logger logger) throws SQLException {
+        YamlConfiguration config = new YamlConfiguration();
+        try {
+            config.load(new File(dataFolder, "config.yml"));
+        } catch (IOException | InvalidConfigurationException e) {
+            throw new SQLException("config.yml could not be read: " + e.getMessage(), e);
+        }
+        ConfigurationSection storage = config.getConfigurationSection("storage");
+        Database db = open(dataFolder, storage, logger);
+        if (storage != null && new File(dataFolder, "levels.db").isFile()
+                && !(db.dialect() == Dialect.SQLITE && db.prefix().equals("rl")
+                && storage.getString("sqlite-file", "levels.db").equals("levels.db"))) {
+            logger.warning("RoyalLevels 2026.52.0 ignored the storage settings and used levels.db. They are used now, "
+                    + "so seasons and leaderboard lines in levels.db no longer show; players get their line back when "
+                    + "they join. Move levels.db out of the folder to stop this message.");
+        }
+        return db;
     }
 
     /**
