@@ -53,7 +53,7 @@ board their best Ironman profile, and the season board the most level XP gained 
 selects SQLite (default) or MySQL. Boards update every `leaderboard.update-interval` seconds (10 by default).
 
 On MySQL 8 with a password user, `storage.mysql.properties` needs `allowPublicKeyRetrieval=true` (the default
-from 2026.52.1 on; a `config.yml` made by an older version keeps its own value). If the database cannot be
+for new installs; an existing `config.yml` keeps its own value). If the database cannot be
 opened, levels and profiles keep working, but the boards and seasons are off and, with
 `level-up-effects-per-player` on, level-up effects are held back (not lost) until a restart with the database
 reachable pays them.
