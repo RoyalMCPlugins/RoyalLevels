@@ -2,6 +2,7 @@ package com.mystipixel.royallevels.tracks
 
 import com.mystipixel.royallevels.NumberInjectable
 import com.mystipixel.royallevels.core.NextStep
+import com.mystipixel.royallevels.core.PlaceholderPlugins
 import com.mystipixel.royallevels.core.TierLadder
 import com.mystipixel.royallevels.groups.Group
 import com.mystipixel.royallevels.groups.Groups
@@ -28,6 +29,8 @@ import com.willfp.libreforge.counters.Counters
 import com.willfp.libreforge.effects.Chain
 import com.willfp.libreforge.effects.Effects
 import com.willfp.libreforge.effects.executors.impl.NormalExecutorFactory
+import com.willfp.libreforge.triggers.Triggers
+import org.bukkit.Bukkit
 import org.bukkit.entity.Player
 
 /** How a counted track adds up its counts. */
@@ -74,6 +77,14 @@ class Track(
     val progressExpression: String? = config.getStringOrNull("value-progress")?.takeIf { it.isNotBlank() }
         ?: valueExpression?.let(NextStep::progressPlaceholder)
 
+    /** Plugins the value comes from that are not on the server. Its number stays what it was until they are. */
+    val missingPlugins: Set<String> = valueExpression?.let(PlaceholderPlugins::of).orEmpty()
+        .filterTo(mutableSetOf()) { Bukkit.getPluginManager().getPlugin(it) == null }
+
+    // those plugins bring their own triggers, which libreforge would report as mistakes in the file
+    private val updateTriggers: List<String> = config.getStrings("update-triggers")
+        .filter { missingPlugins.isEmpty() || Triggers[it] != null }
+
     val countType: CountType = when (config.getStringOrNull("count-type")?.lowercase()) {
         null, "", "total" -> CountType.TOTAL
         "highest" -> CountType.HIGHEST
@@ -84,7 +95,7 @@ class Track(
         Counters.compile(it, ViolationContext(plugin, "Track $id count-methods"))
     }
 
-    private val updateCounters: List<Counter> = config.getStrings("update-triggers").mapNotNull { trigger ->
+    private val updateCounters: List<Counter> = updateTriggers.mapNotNull { trigger ->
         Counters.compile(
             TransientConfig(mapOf<String, Any>("trigger" to trigger)),
             ViolationContext(plugin, "Track $id update-triggers")
@@ -177,7 +188,7 @@ class Track(
         allTierRewards = all
 
         incomplete = countMethods.size < config.getSubsections("count-methods").size
-                || updateCounters.size < config.getStrings("update-triggers").size
+                || updateCounters.size < updateTriggers.size
                 || conditions.size < config.getSubsections("conditions").size
     }
 

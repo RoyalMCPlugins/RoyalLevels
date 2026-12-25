@@ -67,7 +67,7 @@ object NextSteps {
     /** Not a track the menu does not show either, or one that cannot move right now. */
     private fun shown(player: Player, track: Track, value: Double): Boolean {
         val group = track.group
-        if (group == null || group.hidden || (track.hideBeforeTier1 && track.tierOf(value) == 0)) {
+        if (group == null || group.hidden || track.missingPlugins.isNotEmpty() || (track.hideBeforeTier1 && track.tierOf(value) == 0)) {
             return false
         }
         return !track.hasConditions || track.conditions.areMet(player.toDispatcher(), EmptyProvidedHolder)

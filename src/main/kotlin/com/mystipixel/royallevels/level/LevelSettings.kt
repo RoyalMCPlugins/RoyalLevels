@@ -134,6 +134,11 @@ object LevelSettings {
         )
 
         val trackXp = Tracks.values().sumOf { it.ladder.totalXp() }
+        val waiting = Tracks.values().filter { it.missingPlugins.isNotEmpty() }.sortedBy { it.id }
+        if (waiting.isNotEmpty()) {
+            plugin.logger.info("These tracks do not move because a plugin they read is not installed: " +
+                    waiting.joinToString(", ") { "${it.id} (${it.missingPlugins.joinToString(", ")})" })
+        }
         plugin.logger.info("Loaded ${Tracks.values().size} tracks worth ${trackXp.toNiceString()} level XP " +
                 "(level ${table.progress(trackXp).level()} when everything is done).")
     }
