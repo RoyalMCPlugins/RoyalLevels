@@ -111,6 +111,7 @@ public final class Database implements AutoCloseable {
             }
         });
         createSeasonResults();
+        createLaterTables();
     }
 
     /**
@@ -125,6 +126,25 @@ public final class Database implements AutoCloseable {
                         + "season_id BIGINT NOT NULL, player_uuid CHAR(36) NOT NULL, profile_key VARCHAR(64) NOT NULL, "
                         + "player_name VARCHAR(32) NOT NULL, position INT NOT NULL, xp DOUBLE NOT NULL, "
                         + "reward_state INT NOT NULL DEFAULT 0, PRIMARY KEY (season_id, player_uuid))");
+            }
+            return null;
+        });
+    }
+
+    /** Added without a new schema version as well. */
+    private void createLaterTables() throws SQLException {
+        String id = dialect() == Dialect.MYSQL ? "BIGINT PRIMARY KEY AUTO_INCREMENT" : "INTEGER PRIMARY KEY AUTOINCREMENT";
+        tx.inTransaction(t -> {
+            try (Statement s = t.connection().createStatement()) {
+                // the off-season XP already taken out of the season starting points, per profile
+                s.executeUpdate("CREATE TABLE IF NOT EXISTS " + t("off_season") + " ("
+                        + "player_uuid CHAR(36) NOT NULL, profile_key VARCHAR(64) NOT NULL, ledger VARCHAR(32) NOT NULL, "
+                        + "xp DOUBLE NOT NULL, PRIMARY KEY (player_uuid, profile_key))");
+                // changes to offline players. applied: 0 = waiting, else when it was carried out. id only gives the order
+                s.executeUpdate("CREATE TABLE IF NOT EXISTS " + t("changes") + " ("
+                        + "id " + id + ", token BIGINT NOT NULL UNIQUE, player_uuid CHAR(36) NOT NULL, "
+                        + "profile_key VARCHAR(64) NOT NULL, player_name VARCHAR(32) NOT NULL, "
+                        + "kind VARCHAR(16) NOT NULL, amount DOUBLE NOT NULL, applied BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)");
             }
             return null;
         });

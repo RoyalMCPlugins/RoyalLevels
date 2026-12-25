@@ -1,12 +1,14 @@
 package com.mystipixel.royallevels.api;
 
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Static entry points for other plugins. Parameters and return values are JDK types only, so a plugin
  * with no build dependency on RoyalLevels can call them by reflection.
  *
- * <p>Values are for online players whose profile has loaded. Call from the main thread.
+ * <p>Values are for online players whose profile has loaded, called from the main thread. The two
+ * {@code getStored...} methods also answer for offline players.
  */
 public final class RoyalLevelsApi {
 
@@ -19,6 +21,10 @@ public final class RoyalLevelsApi {
         int trackTier(UUID player, String track);
 
         boolean giveLevelXp(UUID player, double amount);
+
+        CompletableFuture<Integer> storedLevel(UUID player);
+
+        CompletableFuture<Double> storedTotalXp(UUID player);
     }
 
     private static volatile Backend backend;
@@ -46,6 +52,25 @@ public final class RoyalLevelsApi {
     public static int getTrackTier(UUID player, String track) {
         Backend b = backend;
         return b == null || player == null || track == null ? -1 : b.trackTier(player, track);
+    }
+
+    /**
+     * The level of any player, online or not. For an offline player it is the one of the profile they last played,
+     * with changes staff made since counted in. -1 when they have no level or the plugin is off; it completes
+     * exceptionally when the database cannot be read.
+     *
+     * <p>May complete on another thread: go back to the main thread before you touch the server, and never wait for
+     * it there.
+     */
+    public static CompletableFuture<Integer> getStoredLevel(UUID player) {
+        Backend b = backend;
+        return b == null || player == null ? CompletableFuture.completedFuture(-1) : b.storedLevel(player);
+    }
+
+    /** The total level XP of any player, online or not, as for {@link #getStoredLevel}. */
+    public static CompletableFuture<Double> getStoredTotalXp(UUID player) {
+        Backend b = backend;
+        return b == null || player == null ? CompletableFuture.completedFuture(-1.0) : b.storedTotalXp(player);
     }
 
     /**

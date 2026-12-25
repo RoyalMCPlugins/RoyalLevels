@@ -2,16 +2,12 @@ package com.mystipixel.royallevels.level
 
 import com.mystipixel.royallevels.core.LevelData
 import java.util.UUID
-import java.util.concurrent.atomic.DoubleAdder
 
 /**
- * What the next leaderboard write of one loaded profile carries besides the current numbers. A new one is made
- * on every load, so a write that fails after a profile switch cannot hand its XP to the next profile.
+ * Whether the leaderboard line of one loaded profile has to be written again. A new one is made on every load, so
+ * a write that fails after a profile switch does not mark the next profile.
  */
 class PendingRow {
-    /** XP that must not count toward a running season (see ProfileRow.offSeasonXp). */
-    val offSeasonXp = DoubleAdder()
-
     /** The last write failed (set on the database thread). */
     @Volatile
     var retry = false
@@ -63,6 +59,17 @@ class Session(val uuid: UUID) {
     /** Removed from the coop whose profile this still is: its leaderboard row is not written any more. */
     var coopLeft = false
     var loadAttempts = 0
+
+    /** Changes made while the player was offline that the saved data already had in it when it was loaded. */
+    var savedChanges: Set<Long> = emptySet()
+
+    /** The last answer of [NextSteps] and when it was worked out. */
+    @Volatile
+    var nextSteps: Pair<Long, List<NextSteps.Step>>? = null
+
+    /** When another thread last had it worked out again. */
+    @Volatile
+    var nextStepsAsked = 0L
 
     val pendingReads = HashSet<String>()
     var readScheduled = false

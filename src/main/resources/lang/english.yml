@@ -16,6 +16,9 @@ messages:
   recalculated-player: "&fRecalculated %player%: level %level%."
   recalculated-all-players: "&fRecalculated %amount% online players."
   reset-player: "&fReset %player%'s level on their current profile!"
+  gave-level-xp-offline: "%player% is offline. They get %amount% level XP when they next join!"
+  set-level-offline: "%player% is offline. Their level is set to %amount% when they next join!"
+  reset-player-offline: "&f%player% is offline. The level on the profile they last played starts over when they next join!"
   other-level: "&f%player% &fis &6Level %level% &8(&e%total_xp% &fXP&8)"
   season-started: "&fStarted season &e%season%&f."
   season-ended: "&fEnded season &e%season%&f."
@@ -41,6 +44,7 @@ messages:
   reload-problems: "&cSome of it could not be loaded. See the console."
   menu-error: "&cThis menu could not be loaded. Ask an admin to check the console."
   storage-slow: "&eThe database is slow to answer. The command is still running; check again in a moment."
+  lookup-slow: "&cThe database is slow to answer. Nothing was changed; try again in a moment."
   storage-error: "&cThe database could not be reached. See the console."
 
 line-wrap-color: "&8"

@@ -5,13 +5,14 @@ import java.util.UUID;
 /**
  * A profile's line on the leaderboard.
  *
- * @param offSeasonXp the part of the XP change since the last write that is not progress made now: old progress
- *                    counted late, config changes and admin corrections. It moves the season starting point along.
+ * @param offSeasonXp all the XP of the profile that no season may count (see LevelData.offSeason). What it grew by
+ *                    since the last write moves the season starting point along.
+ * @param ledger      names that count; under a new name it starts from 0 again
  */
 public record ProfileRow(UUID player, String profileKey, String name, boolean ironman, int level, double totalXp,
-                         double offSeasonXp) {
+                         double offSeasonXp, String ledger) {
 
     public ProfileRow(UUID player, String profileKey, String name, boolean ironman, int level, double totalXp) {
-        this(player, profileKey, name, ironman, level, totalXp, 0.0);
+        this(player, profileKey, name, ironman, level, totalXp, 0.0, "");
     }
 }

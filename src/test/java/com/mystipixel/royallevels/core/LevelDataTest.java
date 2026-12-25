@@ -102,4 +102,29 @@ class LevelDataTest {
         assertEquals(0, LevelData.salvagePaid("garbage"));
         assertEquals(0, LevelData.salvagePaid(null));
     }
+
+    @Test
+    void offSeasonXpAndChangesRoundTrip() {
+        LevelData data = LevelData.fresh();
+        data.addOffSeason(12.5);
+        data.addOffSeason(-20);
+        data.addChange(7);
+        data.addChange(12);
+        LevelData back = LevelData.decode(data.encode());
+        assertEquals(-7.5, back.offSeason());
+        assertEquals(data.ledger(), back.ledger());
+        assertEquals(java.util.Set.of(7L, 12L), back.changes());
+        back.changes(java.util.List.of());
+        assertTrue(LevelData.decode(back.encode()).changes().isEmpty());
+        assertNull(LevelData.decode("1;f=12"));
+        assertEquals(java.util.Set.of(7L, 12L), LevelData.salvageChanges(data.encode().replace("l=", "l=x")));
+        assertTrue(LevelData.salvageChanges("1;l=x").isEmpty());
+    }
+
+    @Test
+    void aValueWithoutOffSeasonXpStartsANewLedger() {
+        String old = "1;b=0.0;l=3;p=3;s=1;n=5.0;k=;t=mining:5.0";
+        assertEquals(0.0, LevelData.decode(old).offSeason());
+        assertFalse(LevelData.decode(old).ledger().equals(LevelData.decode(old).ledger()));
+    }
 }

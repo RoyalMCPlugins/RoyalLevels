@@ -38,6 +38,9 @@ gui:
 # A reading that is not a plain number (empty, "MAX", "1.2k") is ignored.
 # A value track backfills: a player who already has the progress gets the XP on their first join.
 value: "%ecoskills_mining%"
+# (Optional) A placeholder from 0 to 100: how close the value is to going up by one. The menu uses it to show which
+# tracks are almost done. Not needed for EcoSkills, EcoJobs, EcoPets and EcoCollections: theirs are known.
+# value-progress: "%ecoskills_mining_percentage_progress%"
 # Triggers that cause the value to be read again.
 update-triggers:
   - level_up_skill
