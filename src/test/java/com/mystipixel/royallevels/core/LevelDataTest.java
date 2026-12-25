@@ -117,6 +117,8 @@ class LevelDataTest {
         back.changes(java.util.List.of());
         assertTrue(LevelData.decode(back.encode()).changes().isEmpty());
         assertNull(LevelData.decode("1;f=12"));
+        assertEquals(java.util.Set.of(7L, 12L), LevelData.salvageChanges(data.encode().replace("l=", "l=x")));
+        assertTrue(LevelData.salvageChanges("1;l=x").isEmpty());
     }
 
     @Test

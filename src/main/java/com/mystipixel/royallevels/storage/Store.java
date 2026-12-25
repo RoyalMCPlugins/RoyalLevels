@@ -235,16 +235,26 @@ public final class Store {
 
     // a reset takes the profile's line away, and is what says that it is still the one they last played
     private StoredLevel newest(Tx tx, String where, String value) throws SQLException {
-        try (PreparedStatement ps = tx.connection().prepareStatement(
-                "SELECT player_uuid, player_name, profile_key, level, total_xp, updated_at AS seen_at FROM "
-                        + t("profiles") + " WHERE " + where
-                        + " UNION ALL SELECT player_uuid, player_name, profile_key, 0, 0, created_at FROM "
-                        + t("changes") + " WHERE kind = 'RESET' AND " + where + " ORDER BY seen_at DESC LIMIT 1")) {
+        Seen line = seen(tx, "SELECT updated_at, player_uuid, player_name, profile_key, level, total_xp FROM "
+                + t("profiles") + " WHERE " + where + " ORDER BY updated_at DESC LIMIT 1", value);
+        // not one query with UNION: MySQL refuses it when the tables were made with different collations
+        Seen reset = seen(tx, "SELECT created_at, player_uuid, player_name, profile_key, 0, 0 FROM "
+                + t("changes") + " WHERE kind = 'RESET' AND " + where + " ORDER BY id DESC LIMIT 1", value);
+        if (line == null || reset == null) {
+            return line != null ? line.level() : reset != null ? reset.level() : null;
+        }
+        return reset.at() > line.at() ? reset.level() : line.level();
+    }
+
+    private record Seen(long at, StoredLevel level) {
+    }
+
+    private static Seen seen(Tx tx, String sql, String value) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement(sql)) {
             ps.setString(1, value);
-            ps.setString(2, value);
             try (ResultSet rs = ps.executeQuery()) {
-                return !rs.next() ? null : new StoredLevel(UUID.fromString(rs.getString(1)), rs.getString(2),
-                        rs.getString(3), rs.getInt(4), rs.getDouble(5), List.of());
+                return !rs.next() ? null : new Seen(rs.getLong(1), new StoredLevel(UUID.fromString(rs.getString(2)),
+                        rs.getString(3), rs.getString(4), rs.getInt(5), rs.getDouble(6), List.of()));
             }
         }
     }
@@ -308,12 +318,20 @@ public final class Store {
     }
 
     /**
-     * Records which changes were carried out ({@code done}), and drops those that also were in the player's data when
-     * it was last loaded ({@code loaded}). Only after a while: what eco loads may still be on its way to the disk.
+     * Records which changes were carried out.
+     *
+     * @param carriedOut just now, which can be the second time when a crash took back the first
+     * @param known      already in the player's data before that
+     * @param loaded     in the player's data when it was last loaded. These are dropped, but only a while after they
+     *                   were carried out: what eco loads may still be on its way to the disk
      */
-    public void settleChanges(Tx tx, Collection<Long> done, Collection<Long> loaded) throws SQLException {
+    public void settleChanges(Tx tx, Collection<Long> carriedOut, Collection<Long> known, Collection<Long> loaded)
+            throws SQLException {
         long now = now(tx);
-        for (long id : done) {
+        for (long id : carriedOut) {
+            onChange(tx, "UPDATE " + t("changes") + " SET applied = ? WHERE token = ?", now, id);
+        }
+        for (long id : known) {
             onChange(tx, "UPDATE " + t("changes") + " SET applied = ? WHERE token = ? AND applied = 0", now, id);
         }
         for (long id : loaded) {

@@ -239,9 +239,11 @@ object LevelService : Listener {
         val key = ProfileHook.profileKey(player) ?: return
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("offline changes", Callable {
-            store.database().tx().inTransaction { tx -> store.changes(tx, player.uniqueId, key, true) }
+            store.database().tx().inTransaction { tx -> store.changes(tx, player.uniqueId, key, false) }
         })?.whenComplete { found: List<OfflineChange>?, _: Throwable? ->
-            if (found.isNullOrEmpty() || found.none { it.kind() == OfflineChange.Kind.RESET }) {
+            // one already carried out counts too when this value does not have it: a crash took that back
+            val had = LevelData.salvageChanges(raw)
+            if (found.isNullOrEmpty() || found.none { it.kind() == OfflineChange.Kind.RESET && it.id() !in had }) {
                 return@whenComplete
             }
             plugin.scheduler.global().run {
@@ -307,7 +309,8 @@ object LevelService : Listener {
         val ids = found.map { it.id() }.toSet()
         val before = session.data ?: return
         before.changes(before.changes().filter { it in ids })
-        val todo = found.filter { it.id() !in before.changes() }
+        val known = before.changes().toSet()
+        val todo = found.filter { it.id() !in known }
         for (change in todo) {
             val data = session.data
             if (data == null || session.profile != key) {
@@ -331,17 +334,13 @@ object LevelService : Listener {
         val done = session.data?.takeIf { session.profile == key }?.changes()?.toSet() ?: return
         val saved = session.savedChanges.filter { it in ids }
         val carriedOut = todo.map { it.id() }.filter { it in done }
-        if (carriedOut.isEmpty() && saved.isEmpty()) {
-            return
-        }
         if (carriedOut.isNotEmpty()) {
             plugin.logger.info("Carried out ${carriedOut.size} change(s) made to ${player.name}'s level while they were offline.")
         }
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("offline changes") {
             store.database().tx().inTransaction { tx ->
-                // those already in the saved data are done too, also when a crash kept that from being recorded
-                store.settleChanges(tx, carriedOut + saved, saved)
+                store.settleChanges(tx, carriedOut, known, saved)
                 null
             }
         }

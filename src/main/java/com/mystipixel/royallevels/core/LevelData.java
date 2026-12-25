@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
 public final class LevelData {
 
     private static final Pattern ID = Pattern.compile("[a-z0-9_]{1,100}");
+    private static final Pattern CHANGES = Pattern.compile("(?:^|;)c=([0-9,]+)");
     private static final Pattern PAID = Pattern.compile(";p=(\\d{1,9})(?:;|$)");
 
     private final Map<String, Double> values = new TreeMap<>();
@@ -173,6 +174,24 @@ public final class LevelData {
     public static int salvagePaid(String raw) {
         Matcher matcher = PAID.matcher(raw == null ? "" : raw);
         return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
+    }
+
+    /** The changes a value that {@link #decode} refuses already had in it, as far as they can be read. */
+    public static Set<Long> salvageChanges(String raw) {
+        Set<Long> out = new TreeSet<>();
+        Matcher matcher = CHANGES.matcher(raw == null ? "" : raw);
+        if (matcher.find()) {
+            for (String id : matcher.group(1).split(",")) {
+                if (!id.isEmpty() && id.length() < 20) {
+                    try {
+                        out.add(Long.parseLong(id));
+                    } catch (NumberFormatException ignored) {
+                        // damaged as well
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     public String encode() {

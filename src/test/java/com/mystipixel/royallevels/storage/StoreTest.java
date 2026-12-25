@@ -238,9 +238,18 @@ class StoreTest {
         assertEquals(1, now.level());
     }
 
+    private void aWhileLater() throws Exception {
+        db.tx().inTransaction(tx -> {
+            try (Statement s = tx.connection().createStatement()) {
+                return s.executeUpdate("UPDATE " + db.t("changes") + " SET applied = applied - "
+                        + Store.KEEP_CARRIED_OUT_MILLIS);
+            }
+        });
+    }
+
     private void settleLoaded(List<Long> ids) throws Exception {
         db.tx().inTransaction(tx -> {
-            store.settleChanges(tx, ids, ids);
+            store.settleChanges(tx, List.of(), ids, ids);
             return null;
         });
     }
@@ -267,7 +276,7 @@ class StoreTest {
         assertEquals(Map.of(alice, Set.of("a1")), db.tx().inTransaction(tx -> store.waitingChanges(tx)));
         List<Long> ids = find("Alice").waiting().stream().map(OfflineChange::id).toList();
         db.tx().inTransaction(tx -> {
-            store.settleChanges(tx, ids, List.of());
+            store.settleChanges(tx, ids, List.of(), List.of());
             return null;
         });
         assertTrue(db.tx().inTransaction(tx -> store.waitingChanges(tx)).isEmpty());
@@ -276,12 +285,15 @@ class StoreTest {
         // they are in the saved data now, which may still be on its way to the disk
         settleLoaded(ids);
         assertEquals(2, db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).size());
+        aWhileLater();
+        // a crash took them back, so they were carried out again: the wait starts over
         db.tx().inTransaction(tx -> {
-            try (Statement s = tx.connection().createStatement()) {
-                return s.executeUpdate("UPDATE " + db.t("changes") + " SET applied = applied - "
-                        + Store.KEEP_CARRIED_OUT_MILLIS);
-            }
+            store.settleChanges(tx, ids, List.of(), List.of());
+            return null;
         });
+        settleLoaded(ids);
+        assertEquals(2, db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).size());
+        aWhileLater();
         settleLoaded(ids);
         assertTrue(db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).isEmpty());
     }
