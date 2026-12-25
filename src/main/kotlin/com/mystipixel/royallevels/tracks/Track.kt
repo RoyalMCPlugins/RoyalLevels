@@ -1,6 +1,8 @@
 package com.mystipixel.royallevels.tracks
 
 import com.mystipixel.royallevels.NumberInjectable
+import com.mystipixel.royallevels.core.NextStep
+import com.mystipixel.royallevels.core.PlaceholderPlugins
 import com.mystipixel.royallevels.core.TierLadder
 import com.mystipixel.royallevels.groups.Group
 import com.mystipixel.royallevels.groups.Groups
@@ -27,6 +29,8 @@ import com.willfp.libreforge.counters.Counters
 import com.willfp.libreforge.effects.Chain
 import com.willfp.libreforge.effects.Effects
 import com.willfp.libreforge.effects.executors.impl.NormalExecutorFactory
+import com.willfp.libreforge.triggers.Triggers
+import org.bukkit.Bukkit
 import org.bukkit.entity.Player
 
 /** How a counted track adds up its counts. */
@@ -69,6 +73,18 @@ class Track(
     /** The placeholder or expression a read track takes its number from, or null for a counted track. */
     val valueExpression: String? = config.getStringOrNull("value")?.takeIf { it.isNotBlank() }
 
+    /** Where to read how far the value is toward its next whole number, from 0 to 100, or null when nothing tells. */
+    val progressExpression: String? = config.getStringOrNull("value-progress")?.takeIf { it.isNotBlank() }
+        ?: valueExpression?.let(NextStep::progressPlaceholder)
+
+    /** Plugins the value comes from that are not on the server. Its number stays what it was until they are. */
+    val missingPlugins: Set<String> = valueExpression?.let(PlaceholderPlugins::of).orEmpty()
+        .filterTo(mutableSetOf()) { Bukkit.getPluginManager().getPlugin(it) == null }
+
+    // those plugins bring their own triggers, which libreforge would report as mistakes in the file
+    private val updateTriggers: List<String> = config.getStrings("update-triggers")
+        .filter { missingPlugins.isEmpty() || Triggers[it] != null }
+
     val countType: CountType = when (config.getStringOrNull("count-type")?.lowercase()) {
         null, "", "total" -> CountType.TOTAL
         "highest" -> CountType.HIGHEST
@@ -79,7 +95,7 @@ class Track(
         Counters.compile(it, ViolationContext(plugin, "Track $id count-methods"))
     }
 
-    private val updateCounters: List<Counter> = config.getStrings("update-triggers").mapNotNull { trigger ->
+    private val updateCounters: List<Counter> = updateTriggers.mapNotNull { trigger ->
         Counters.compile(
             TransientConfig(mapOf<String, Any>("trigger" to trigger)),
             ViolationContext(plugin, "Track $id update-triggers")
@@ -172,7 +188,7 @@ class Track(
         allTierRewards = all
 
         incomplete = countMethods.size < config.getSubsections("count-methods").size
-                || updateCounters.size < config.getStrings("update-triggers").size
+                || updateCounters.size < updateTriggers.size
                 || conditions.size < config.getSubsections("conditions").size
     }
 
@@ -270,7 +286,7 @@ class Track(
     }
 
     private fun registerPlaceholders() {
-        if (id in Tracks.RESERVED) {
+        if (id in Tracks.RESERVED || Tracks.RESERVED_PATTERN.matches(id)) {
             plugin.logger.warning("Track $id: '$id' is also the name of a RoyalLevels placeholder, so " +
                     "%royallevels_$id% means that placeholder, not this track. Rename the file to use it.")
             return

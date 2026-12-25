@@ -39,10 +39,12 @@ Every folder has an `_example.yml` with every option explained. The id is the fi
 
 ## Ready-made tracks
 
-The tracks that come with the plugin are only examples. `/royallevels generate` writes the rest for you: one
-track for every EcoSkills skill, EcoCollections collection, EcoJobs job, EcoPets pet and EcoMinions minion tier on
-the server, and for the RoyalSkyblock island level, the bank (RoyalSkyblock or RoyalBank), RoyalSacks and
-RoyalContests. `/royallevels generate <source>` does one of them.
+The tracks that come with the plugin are only examples. One that reads a plugin you don't have, such as the wheat
+collection without EcoCollections, does no harm: it just does not move, and you can delete its file.
+`/royallevels generate` writes the rest for you: one track for every EcoSkills skill, EcoCollections collection, EcoJobs job, EcoPets pet and EcoMinions minion tier on
+the server, and for the RoyalSkyblock island level, the bank (RoyalSkyblock or RoyalBank), RoyalSacks,
+RoyalContests and RoyalGarden (Garden level, visitors served and the milestones of every crop).
+`/royallevels generate <source>` does one of them.
 
 - It never changes or replaces a file, and skips anything a track already watches, whatever that track is called.
 - `generate:` in `config.yml` sets the `tier-xp` it writes for each source.
@@ -50,13 +52,31 @@ RoyalContests. `/royallevels generate <source>` does one of them.
   everyone gets the XP for what they already have, and levels do not go back down.
 - EcoMinions has no placeholder for a minion's tier, so those tracks count from the moment they are loaded.
 - RoyalContests and RoyalBank count per player, so on a server with RoyalSkyblock they are left out: every new
-  profile would be paid for the past. The same goes for RoyalGarden, which gets no tracks for now.
+  profile would be paid for the past.
+- RoyalGarden needs version 2026.52 or newer, where every profile has its own Garden, and PlaceholderAPI. If you turn
+  Garden levels off in its `levels.yml` later, delete `garden_level.yml` first: without levels, everyone counts as
+  being at the highest one.
 - A pet that can be withdrawn as an item keeps its level in it, so one pet could pay every player who holds it.
   Those pets are left out too.
 
 If a track does not move, `/royallevels inspect <player> <track>` shows what its placeholder reads, the number
 RoyalLevels makes of it, what is stored and why it stays where it is. Without a track it lists the ones that
 cannot move.
+
+## What to do next
+
+The compass in the main menu (`gui.next-steps` in `config.yml`) lists the tracks the player is closest to a new tier
+on, and `%royallevels_next_1%` to `%royallevels_next_10%` show the same lines anywhere else. For EcoSkills, EcoJobs,
+EcoPets and EcoCollections it knows how far the player is into the next level. For another plugin whose placeholder
+only gives whole levels, `value-progress` in the track file can name one that tells.
+
+## Offline players
+
+`/level <player>` and `/royallevels give`, `set` and `reset` also work for a player who is offline, and use the profile
+they last played. The change is saved at once and carried out when they next play that profile, or within
+`leaderboard.update-interval` seconds if they are on another server of the network. Until then `/level <player>` already
+shows it, but the leaderboards do not, except that a reset takes them off right away. This needs the database, and a
+player who has joined since RoyalLevels was installed.
 
 ## RoyalSkyblock profiles
 
@@ -76,9 +96,10 @@ would earn them again.
 `/level top [level|ironman|season] [page]`. The level board ranks each player's best profile, the Ironman
 board their best Ironman profile, and the season board the most level XP gained on one profile since
 `/royallevels season start <name>`. Seasons never touch levels or rewards.
-The season board only counts progress made while the season runs: XP from a new track's first reading, from a
-changed `tier-xp`, or from `/royallevels set` and `settrack` is left out. XP from `/royallevels give` does count,
-since other plugins use that command to hand out rewards. `storage` in `config.yml`
+The season board only counts progress made while the season runs: XP earned between seasons, from a new track's
+first reading, from a changed `tier-xp`, or from `/royallevels set` and `settrack` is left out. XP from `/royallevels give` does count,
+since other plugins use that command to hand out rewards. On a network, the other servers notice a new season with
+their next leaderboard update, so XP earned there in the first seconds is not counted. `storage` in `config.yml`
 selects SQLite (default) or MySQL. When a season ends its standings are final and kept: `/level top season <name>`
 shows them, even after a profile is deleted. Only `/royallevels reset` takes a player out of them. Boards update every `leaderboard.update-interval` seconds (10 by default).
 
@@ -100,14 +121,14 @@ reachable pays them.
 | Command | Permission | |
 |---|---|---|
 | `/level` | `royallevels.command.level` | open the level menu |
-| `/level <player>` | `royallevels.command.level.others` | someone's level |
+| `/level <player>` | `royallevels.command.level.others` | someone's level, also when they are offline |
 | `/level top ...` | `royallevels.command.top` | leaderboards |
-| `/royallevels give <player> <xp>` | `royallevels.command.give` | bonus level XP |
-| `/royallevels set <player> <level>` | `royallevels.command.set` | set the level |
+| `/royallevels give <player> <xp>` | `royallevels.command.give` | bonus level XP (offline too) |
+| `/royallevels set <player> <level>` | `royallevels.command.set` | set the level (offline too) |
 | `/royallevels settrack <player> <track> <value>` | `royallevels.command.settrack` | repair a track value |
 | `/royallevels givetrack <player> <track> [amount]` | `royallevels.command.givetrack` | add to a counted track (command-only sources) |
 | `/royallevels recalc [player\|all] [--lower]` | `royallevels.command.recalc` | read every track again; with `--lower`, also bring levels down to what the XP is worth (after a config mistake; online players only) |
-| `/royallevels reset <player>` | `royallevels.command.reset` | start the current profile over |
+| `/royallevels reset <player>` | `royallevels.command.reset` | start the current profile over (offline too: the one they last played) |
 | `/royallevels season start <name>\|end\|info\|list` | `royallevels.command.season` | seasons |
 | `/royallevels inspect <player> [track]` | `royallevels.command.inspect` | why a track does not move |
 | `/royallevels generate [source\|all]` | `royallevels.command.generate` | write tracks for the other plugins |
@@ -124,7 +145,8 @@ reachable pays them.
 ## Placeholders
 
 `%royallevels_level%`, `_level_numeral`, `_current_xp`, `_required_xp`, `_total_xp`, `_bonus_xp`,
-`_percent`, `_prefix`, `_rank`, `_max_level`; per track `%royallevels_<track>%` (tier), `_numeral`,
+`_percent`, `_prefix`, `_rank`, `_max_level`; what to do next `%royallevels_next_<n>%` (a whole line), `_name`, `_tier`,
+`_percent`, `_xp`; per track `%royallevels_<track>%` (tier), `_numeral`,
 `_value`, `_xp`, `_max_tier`, `_name`; per reward `%royallevels_<reward>%`, `_numeral`, `_name`,
 `_description`; boards `%royallevels_top_<n>_name%`, `_top_<n>_level`, `%royallevels_ironman_top_<n>_name%`,
 `%royallevels_season_top_<n>_name%`, `%royallevels_season_name%`, `%royallevels_season_rank%`.
@@ -132,7 +154,8 @@ reachable pays them.
 ## API
 
 `com.mystipixel.royallevels.api.RoyalLevelsApi` (static, JDK types only, so it can be called by reflection):
-`getLevel`, `getTotalXp`, `getTrackTier`, `giveLevelXp`. Events: `PlayerLevelXpGainEvent` (cancellable),
+`getLevel`, `getTotalXp`, `getTrackTier`, `giveLevelXp`, and for offline players too `getStoredLevel` and
+`getStoredTotalXp`, which answer with a `CompletableFuture`. Events: `PlayerLevelXpGainEvent` (cancellable),
 `PlayerLevelUpEvent`, `PlayerTrackTierUpEvent`.
 
 ## License

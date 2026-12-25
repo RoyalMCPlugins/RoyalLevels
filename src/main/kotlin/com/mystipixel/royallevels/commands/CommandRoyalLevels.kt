@@ -3,13 +3,16 @@ package com.mystipixel.royallevels.commands
 import com.mystipixel.royalcommon.config.Yaml
 import com.mystipixel.royallevels.generate.TrackGenerator
 import com.mystipixel.royallevels.level.LevelService
+import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
 import com.mystipixel.royallevels.rewards.Rewards
 import com.mystipixel.royallevels.seasons.Seasons
+import com.mystipixel.royallevels.storage.OfflineChange
 import com.mystipixel.royallevels.storage.Season
 import com.mystipixel.royallevels.tracks.Track
 import com.mystipixel.royallevels.tracks.Tracks
+import com.willfp.eco.core.EcoPlugin
 import com.willfp.eco.core.command.impl.PluginCommand
 import com.willfp.eco.core.command.impl.Subcommand
 import com.willfp.eco.util.StringUtils
@@ -91,14 +94,22 @@ object CommandRoyalLevels : PluginCommand(
 
     object Give : Subcommand(plugin, "give", "royallevels.command.give", false) {
         override fun onExecute(sender: CommandSender, args: List<String>) {
-            val player = loaded(sender, notifyPlayerRequired(args.getOrNull(0), "invalid-player")) ?: return
+            notifyNull(args.getOrNull(0), "invalid-player")
             val amount = notifyNull(args.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() }, "invalid-amount")
-            // admin XP is exact: no multipliers, no disabled-world check
-            if (!LevelService.giveLevelXp(player, amount, multiply = false)) {
-                sender.sendMessage(message("invalid-amount"))
-                return
-            }
-            sender.sendMessage(message("gave-level-xp", "%player%" to player.name, "%amount%" to amount.pretty()))
+            OfflineLevels.find(sender, args[0], online = { target ->
+                val player = loaded(sender, target) ?: return@find
+                // admin XP is exact: no multipliers, no disabled-world check
+                if (!LevelService.giveLevelXp(player, amount, multiply = false)) {
+                    sender.sendMessage(message("invalid-amount"))
+                    return@find
+                }
+                sender.sendMessage(message("gave-level-xp", "%player%" to player.name, "%amount%" to amount.pretty()))
+            }, offline = { target ->
+                OfflineLevels.change(sender, target, OfflineChange.Kind.GIVE, amount) {
+                    sender.sendMessage(message("gave-level-xp-offline", "%player%" to target.name(),
+                        "%amount%" to amount.pretty()))
+                }
+            })
         }
 
         override fun tabComplete(sender: CommandSender, args: List<String>): List<String> = when (args.size) {
@@ -110,11 +121,25 @@ object CommandRoyalLevels : PluginCommand(
 
     object SetLevel : Subcommand(plugin, "set", "royallevels.command.set", false) {
         override fun onExecute(sender: CommandSender, args: List<String>) {
-            val player = loaded(sender, notifyPlayerRequired(args.getOrNull(0), "invalid-player")) ?: return
+            notifyNull(args.getOrNull(0), "invalid-player")
             val level = notifyNull(args.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 0 }, "invalid-amount")
-            LevelService.setLevel(player, level)
-            sender.sendMessage(message("set-level", "%player%" to player.name,
-                "%amount%" to LevelService.level(player).toString()))
+            OfflineLevels.find(sender, args[0], online = { target ->
+                val player = loaded(sender, target) ?: return@find
+                LevelService.setLevel(player, level)
+                sender.sendMessage(message("set-level", "%player%" to player.name,
+                    "%amount%" to LevelService.level(player).toString()))
+            }, offline = { target ->
+                val table = LevelSettings.snapshot.table
+                val reachable = level.coerceAtMost(table.maxLevel())
+                if (table.totalFor(reachable).isInfinite()) {
+                    sender.sendMessage(message("invalid-amount"))
+                    return@find
+                }
+                OfflineLevels.change(sender, target, OfflineChange.Kind.SET, reachable.toDouble()) {
+                    sender.sendMessage(message("set-level-offline", "%player%" to target.name(),
+                        "%amount%" to reachable.toString()))
+                }
+            })
         }
 
         override fun tabComplete(sender: CommandSender, args: List<String>): List<String> = when (args.size) {
@@ -194,14 +219,19 @@ object CommandRoyalLevels : PluginCommand(
 
     object Reset : Subcommand(plugin, "reset", "royallevels.command.reset", false) {
         override fun onExecute(sender: CommandSender, args: List<String>) {
-            val target = notifyPlayerRequired(args.getOrNull(0), "invalid-player")
-            // a saved value that cannot be read never loads, and this is what repairs it
-            val player = if (LevelService.isUnreadable(target)) target else loaded(sender, target) ?: return
-            if (!LevelService.reset(player)) {
-                sender.sendMessage(message("not-loaded", "%player%" to player.name))
-                return
-            }
-            sender.sendMessage(message("reset-player", "%player%" to player.name))
+            OfflineLevels.find(sender, args.getOrNull(0), online = { target ->
+                // a saved value that cannot be read never loads, and this is what repairs it
+                val player = if (LevelService.isUnreadable(target)) target else loaded(sender, target) ?: return@find
+                if (!LevelService.reset(player)) {
+                    sender.sendMessage(message("not-loaded", "%player%" to player.name))
+                    return@find
+                }
+                sender.sendMessage(message("reset-player", "%player%" to player.name))
+            }, offline = { target ->
+                OfflineLevels.change(sender, target, OfflineChange.Kind.RESET, 0.0) {
+                    sender.sendMessage(message("reset-player-offline", "%player%" to target.name()))
+                }
+            })
         }
 
         override fun tabComplete(sender: CommandSender, args: List<String>): List<String> =
@@ -272,9 +302,22 @@ object CommandRoyalLevels : PluginCommand(
         private fun generator() = TrackGenerator(
             levels.dataFolder.parentFile,
             levels.dataFolder,
-            { Bukkit.getPluginManager().isPluginEnabled(it) },
+            { if (it == TrackGenerator.GARDEN_PLUGIN) gardenPerProfile() else Bukkit.getPluginManager().isPluginEnabled(it) },
             { levels.configYml.get("generate.${it.id()}")?.toString() }
         )
+
+        /**
+         * RoyalGarden is an extension of RoyalSkyblock. Before 2026.52 a player had one Garden for all profiles, so every
+         * new profile would be paid for it again. Its numbers are only there with PlaceholderAPI.
+         */
+        private fun gardenPerProfile(): Boolean {
+            val skyblock = Bukkit.getPluginManager().getPlugin("RoyalSkyblock") as? EcoPlugin ?: return false
+            val garden = skyblock.extensionLoader.loadedExtensions.firstOrNull { it.name == TrackGenerator.GARDEN_PLUGIN }
+                ?: return false
+            val version = garden.version.split('.', '-').map { it.toIntOrNull() ?: 0 }
+            return skyblock.isEnabled && Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")
+                    && (version.getOrElse(0) { 0 } * 100 + version.getOrElse(1) { 0 }) >= 202652
+        }
 
         override fun onExecute(sender: CommandSender, args: List<String>) {
             val generator = generator()
@@ -373,7 +416,7 @@ object CommandRoyalLevels : PluginCommand(
                 // from the change itself, so it also happens when the console gave up waiting
                 future.whenComplete { _: Season?, _: Throwable? -> Seasons.changed() }
             }
-            answerLater(sender, future, answer)
+            answerLater(sender, future, answer = answer)
         }
 
         private fun list(sender: CommandSender, seasons: List<Season>?) {

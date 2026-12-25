@@ -9,11 +9,15 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.IntPredicate;
 
 /**
@@ -22,6 +26,9 @@ import java.util.function.IntPredicate;
  * off the main thread on its own schedule.
  */
 public final class Store {
+
+    /** Longer than any sensible save-interval of eco. */
+    static final long KEEP_CARRIED_OUT_MILLIS = 15 * 60 * 1000L;
 
     private final Database db;
 
@@ -51,7 +58,8 @@ public final class Store {
      * Writes a profile's line. During a season, a profile seen for the first time gets its season
      * starting point at the XP it has now, so XP earned before the season (or a first-join backfill)
      * never counts toward the season board. After that, {@link ProfileRow#offSeasonXp} moves the starting
-     * point, so XP from a new track, a changed tier-xp or an admin does not count as season progress.
+     * point, so XP earned between seasons, from a new track, a changed tier-xp or an admin does not count as season
+     * progress.
      */
     public void saveProfile(Tx tx, ProfileRow row) throws SQLException {
         Connection c = tx.connection();
@@ -74,6 +82,7 @@ public final class Store {
             ps.setLong(7, now);
             ps.executeUpdate();
         }
+        double shift = takeOffSeason(tx, row);
         Season season = activeSeason(tx);
         if (season != null) {
             try (PreparedStatement ps = c.prepareStatement(tx.dialect().insertIgnore() + " INTO " + t("season_base")
@@ -86,10 +95,10 @@ public final class Store {
                     return; // the starting point is the XP they have now, all of it included
                 }
             }
-            if (row.offSeasonXp() != 0) {
+            if (shift != 0) {
                 try (PreparedStatement ps = c.prepareStatement("UPDATE " + t("season_base")
                         + " SET base_xp = base_xp + ? WHERE season_id = ? AND player_uuid = ? AND profile_key = ?")) {
-                    ps.setDouble(1, row.offSeasonXp());
+                    ps.setDouble(1, shift);
                     ps.setLong(2, season.id());
                     ps.setString(3, row.player().toString());
                     ps.setString(4, row.profileKey());
@@ -97,6 +106,39 @@ public final class Store {
                 }
             }
         }
+    }
+
+    /**
+     * Takes in a profile's off-season XP and returns what is new since the last write. Because the profile keeps the
+     * whole count and this keeps how much of it was taken in, a write that was lost to a crash is made up for by
+     * the next one, also when a season has started in between.
+     */
+    private double takeOffSeason(Tx tx, ProfileRow row) throws SQLException {
+        double known = 0;
+        boolean stored = false;
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT ledger, xp FROM " + t("off_season")
+                + " WHERE player_uuid = ? AND profile_key = ?")) {
+            ps.setString(1, row.player().toString());
+            ps.setString(2, row.profileKey());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    stored = true;
+                    if (rs.getString(1).equals(row.ledger())) {
+                        known = rs.getDouble(2);
+                    }
+                }
+            }
+        }
+        try (PreparedStatement ps = tx.connection().prepareStatement(stored
+                ? "UPDATE " + t("off_season") + " SET ledger = ?, xp = ? WHERE player_uuid = ? AND profile_key = ?"
+                : "INSERT INTO " + t("off_season") + " (ledger, xp, player_uuid, profile_key) VALUES (?, ?, ?, ?)")) {
+            ps.setString(1, row.ledger());
+            ps.setDouble(2, row.offSeasonXp());
+            ps.setString(3, row.player().toString());
+            ps.setString(4, row.profileKey());
+            ps.executeUpdate();
+        }
+        return row.offSeasonXp() - known;
     }
 
     /**
@@ -109,6 +151,13 @@ public final class Store {
             ps.setString(1, profileKey);
             ps.executeUpdate();
         }
+        for (String table : List.of("off_season", "changes")) {
+            try (PreparedStatement ps = tx.connection().prepareStatement(
+                    "DELETE FROM " + t(table) + " WHERE profile_key = ?")) {
+                ps.setString(1, profileKey);
+                ps.executeUpdate();
+            }
+        }
         try (PreparedStatement base = tx.connection().prepareStatement(
                 "DELETE FROM " + t("season_base") + " WHERE profile_key = ?");
              PreparedStatement ps = tx.connection().prepareStatement(
@@ -120,17 +169,25 @@ public final class Store {
         }
     }
 
-    /** Removes one player's line for one profile (a reset). */
+    /** Removes one player's line for one profile (a reset), and the changes that waited for it. */
     public void deleteProfile(Tx tx, UUID player, String profileKey) throws SQLException {
-        try (PreparedStatement base = tx.connection().prepareStatement(
-                "DELETE FROM " + t("season_base") + " WHERE player_uuid = ? AND profile_key = ?");
-             PreparedStatement ps = tx.connection().prepareStatement(
-                     "DELETE FROM " + t("profiles") + " WHERE player_uuid = ? AND profile_key = ?")) {
-            for (PreparedStatement statement : new PreparedStatement[]{base, ps}) {
-                statement.setString(1, player.toString());
-                statement.setString(2, profileKey);
-                statement.executeUpdate();
-            }
+        deleteLine(tx, player, profileKey);
+        delete(tx, "changes", player, profileKey);
+    }
+
+    /** As {@link #deleteProfile}, but keeps the record of the changes, for the reset that is one of them. */
+    public void deleteLine(Tx tx, UUID player, String profileKey) throws SQLException {
+        for (String table : List.of("season_base", "off_season", "profiles")) {
+            delete(tx, table, player, profileKey);
+        }
+    }
+
+    private void delete(Tx tx, String table, UUID player, String profileKey) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "DELETE FROM " + t(table) + " WHERE player_uuid = ? AND profile_key = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profileKey);
+            ps.executeUpdate();
         }
     }
 
@@ -140,12 +197,8 @@ public final class Store {
      * carries on.
      */
     public void hideProfile(Tx tx, UUID player, String profileKey) throws SQLException {
-        try (PreparedStatement ps = tx.connection().prepareStatement(
-                "DELETE FROM " + t("profiles") + " WHERE player_uuid = ? AND profile_key = ?")) {
-            ps.setString(1, player.toString());
-            ps.setString(2, profileKey);
-            ps.executeUpdate();
-        }
+        delete(tx, "profiles", player, profileKey);
+        delete(tx, "changes", player, profileKey);
         // they cannot get back to that profile for a reward they already earned with it
         try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t("season_results")
                 + " SET profile_key = '' WHERE player_uuid = ? AND profile_key = ?")) {
@@ -161,6 +214,136 @@ public final class Store {
                 + " WHERE player_uuid = ? AND profile_key = ?")) {
             ps.setString(1, player.toString());
             ps.setString(2, profileKey);
+            ps.executeUpdate();
+        }
+    }
+
+    // ---- offline players ----
+
+    /** The level of the player with this name (any case), on the profile they last played; null if there is none. */
+    public StoredLevel find(Tx tx, String name) throws SQLException {
+        // by name only to learn who it is: a profile not played since a name change still has the old name
+        StoredLevel named = newest(tx, "LOWER(player_name) = LOWER(?)", name);
+        return named == null ? null : find(tx, named.player());
+    }
+
+    public StoredLevel find(Tx tx, UUID player) throws SQLException {
+        StoredLevel found = newest(tx, "player_uuid = ?", player.toString());
+        return found == null ? null : new StoredLevel(found.player(), found.name(), found.profileKey(), found.level(),
+                found.totalXp(), changes(tx, player, found.profileKey(), true));
+    }
+
+    // a reset takes the profile's line away, and is what says that it is still the one they last played
+    private StoredLevel newest(Tx tx, String where, String value) throws SQLException {
+        Seen line = seen(tx, "SELECT updated_at, player_uuid, player_name, profile_key, level, total_xp FROM "
+                + t("profiles") + " WHERE " + where + " ORDER BY updated_at DESC LIMIT 1", value);
+        // not one query with UNION: MySQL refuses it when the tables were made with different collations
+        Seen reset = seen(tx, "SELECT created_at, player_uuid, player_name, profile_key, 0, 0 FROM "
+                + t("changes") + " WHERE kind = 'RESET' AND " + where + " ORDER BY id DESC LIMIT 1", value);
+        if (line == null || reset == null) {
+            return line != null ? line.level() : reset != null ? reset.level() : null;
+        }
+        return reset.at() > line.at() ? reset.level() : line.level();
+    }
+
+    private record Seen(long at, StoredLevel level) {
+    }
+
+    private static Seen seen(Tx tx, String sql, String value) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement(sql)) {
+            ps.setString(1, value);
+            try (ResultSet rs = ps.executeQuery()) {
+                return !rs.next() ? null : new Seen(rs.getLong(1), new StoredLevel(UUID.fromString(rs.getString(2)),
+                        rs.getString(3), rs.getString(4), rs.getInt(5), rs.getDouble(6), List.of()));
+            }
+        }
+    }
+
+    /**
+     * Saves a change for a player who is offline. A reset takes the profile off the boards and out of ended seasons
+     * at once, and with it every change that was still waiting.
+     */
+    public void addChange(Tx tx, StoredLevel target, OfflineChange.Kind kind, double amount) throws SQLException {
+        if (kind == OfflineChange.Kind.RESET) {
+            deleteProfile(tx, target.player(), target.profileKey());
+            deleteResults(tx, target.player(), target.profileKey());
+        }
+        long now = now(tx);
+        try (PreparedStatement ps = tx.connection().prepareStatement("INSERT INTO " + t("changes")
+                + " (player_uuid, profile_key, player_name, kind, amount, applied, created_at, token) "
+                + "VALUES (?, ?, ?, ?, ?, 0, ?, ?)")) {
+            ps.setString(1, target.player().toString());
+            ps.setString(2, target.profileKey());
+            ps.setString(3, target.name());
+            ps.setString(4, kind.name());
+            ps.setDouble(5, amount);
+            ps.setLong(6, now);
+            ps.setLong(7, ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE));
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * The changes saved for a profile, oldest first. Those already carried out are still there until the player's
+     * saved data is known to have them; {@code waitingOnly} leaves them out.
+     */
+    public List<OfflineChange> changes(Tx tx, UUID player, String profileKey, boolean waitingOnly) throws SQLException {
+        List<OfflineChange> out = new ArrayList<>();
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT token, kind, amount, created_at FROM " + t("changes")
+                + " WHERE player_uuid = ? AND profile_key = ?" + (waitingOnly ? " AND applied = 0" : "")
+                + " ORDER BY id")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profileKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new OfflineChange(rs.getLong(1), OfflineChange.Kind.valueOf(rs.getString(2)),
+                            rs.getDouble(3), rs.getLong(4)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Every player with a change waiting, and the profiles it waits on. */
+    public Map<UUID, Set<String>> waitingChanges(Tx tx) throws SQLException {
+        Map<UUID, Set<String>> out = new HashMap<>();
+        try (Statement s = tx.connection().createStatement();
+             ResultSet rs = s.executeQuery("SELECT DISTINCT player_uuid, profile_key FROM " + t("changes")
+                     + " WHERE applied = 0")) {
+            while (rs.next()) {
+                out.computeIfAbsent(UUID.fromString(rs.getString(1)), id -> new HashSet<>()).add(rs.getString(2));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Records which changes were carried out.
+     *
+     * @param carriedOut just now, which can be the second time when a crash took back the first
+     * @param known      already in the player's data before that
+     * @param loaded     in the player's data when it was last loaded. These are dropped, but only a while after they
+     *                   were carried out: what eco loads may still be on its way to the disk
+     */
+    public void settleChanges(Tx tx, Collection<Long> carriedOut, Collection<Long> known, Collection<Long> loaded)
+            throws SQLException {
+        long now = now(tx);
+        for (long id : carriedOut) {
+            onChange(tx, "UPDATE " + t("changes") + " SET applied = ? WHERE token = ?", now, id);
+        }
+        for (long id : known) {
+            onChange(tx, "UPDATE " + t("changes") + " SET applied = ? WHERE token = ? AND applied = 0", now, id);
+        }
+        for (long id : loaded) {
+            onChange(tx, "DELETE FROM " + t("changes") + " WHERE applied > 0 AND applied <= ? AND token = ?",
+                    now - KEEP_CARRIED_OUT_MILLIS, id);
+        }
+    }
+
+    private static void onChange(Tx tx, String sql, long time, long id) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement(sql)) {
+            ps.setLong(1, time);
+            ps.setLong(2, id);
             ps.executeUpdate();
         }
     }

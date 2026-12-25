@@ -4,6 +4,7 @@ import com.mystipixel.royallevels.groups.Group
 import com.mystipixel.royallevels.groups.Groups
 import com.mystipixel.royallevels.level.LevelService
 import com.mystipixel.royallevels.level.LevelSettings
+import com.mystipixel.royallevels.level.NextSteps
 import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
 import com.mystipixel.royallevels.tracks.Track
@@ -149,6 +150,8 @@ object Menus {
                 addComponent(GroupIcon(group, locations))
             }
 
+            nextStepsIcon(icons.flatMap { it.second })?.let { addComponent(it) }
+
             addComponent(closeButton(config.getSubsection("gui.close")))
 
             addCustomSlots(config, "gui")
@@ -180,18 +183,68 @@ object Menus {
         override fun getSlotAt(row: Int, column: Int) = slot
     }
 
+    /** The icon that lists what to do next. A menu laid out without it in mind may use its slot: then it stays away. */
+    private fun nextStepsIcon(groups: List<SlotLocation>): NextStepsIcon? {
+        val config = plugin.configYml
+        val icon = NextStepsIcon(config.getSubsection("gui.next-steps"))
+        if (!icon.isEnabled) {
+            return null
+        }
+        val taken = groups + buttonSlots() + config.getSubsections("gui.custom-slots")
+            .flatMap { runCatching { it.getSlotLocations() }.getOrDefault(emptyList()) }
+        val rows = config.getInt("gui.rows")
+        val free = icon.locations.filter { it.row in 1..rows && it.column in 1..9 && it !in taken }
+        if (free.size < icon.locations.size || free.isEmpty()) {
+            plugin.logger.info("config.yml gui.next-steps: its slot is outside the menu or already used, so the icon is " +
+                    "not shown there. Give it a free row and column, or set enabled: false.")
+        }
+        return icon.takeIf { free.isNotEmpty() }?.also { it.locations = free }
+    }
+
+    private class NextStepsIcon(config: Config) : PositionedComponent {
+        override val isEnabled = config.getBoolOrNull("enabled") ?: false
+
+        override var locations = if (isEnabled) config.getSlotLocations() else emptyList()
+
+        private val item = Items.lookup(config.getString("item")).item
+        private val amount = config.getInt("amount").coerceIn(1, NextSteps.MOST)
+
+        private val slot = slot({ player, _ ->
+            val steps = NextSteps.of(player).take(amount)
+            val lore = config.getStrings("lore").flatMap { line ->
+                when {
+                    !line.contains("%tracks%") -> listOf(line)
+                    steps.isEmpty() -> listOf(line.replace("%tracks%", config.getString("none")))
+                    else -> steps.map { line.replace("%tracks%", NextSteps.line(it)) }
+                }
+            }
+            ItemStackBuilder(item.clone())
+                .setDisplayName(config.getString("name").formatEco(player, true))
+                .addLoreLines(lore.formatEco(placeholderContext(player = player)))
+                .build()
+        })
+
+        override fun getSlotAt(row: Int, column: Int) = slot
+    }
+
+    /** Where the player's own icon and the close button are. */
+    private fun buttonSlots(): List<SlotLocation> {
+        val config = plugin.configYml
+        return listOf("gui.player-info" to "", "gui.close" to "", "gui.close" to "location").flatMap { (path, key) ->
+            runCatching {
+                val button = config.getSubsection(path)
+                if (key.isEmpty()) button.getSlotLocations() else button.getSlotLocations(key)
+            }.getOrDefault(emptyList())
+        }
+    }
+
     /** Where each group goes. One with no gui.position, or one outside the menu, takes a free slot instead. */
     private fun groupSlots(groups: Collection<Group>, rows: Int): List<Pair<Group, List<SlotLocation>>> {
-        val config = plugin.configYml
         val placed = groups.map { group ->
             group to runCatching { group.config.getSlotLocations("gui.position") }.getOrDefault(emptyList())
                 .filter { it.row in 1..rows && it.column in 1..9 }
         }
-        val taken = placed.flatMap { it.second }.toMutableSet()
-        for (path in listOf("gui.player-info", "gui.close")) {
-            taken += runCatching { config.getSubsection(path).getSlotLocations() }.getOrDefault(emptyList())
-        }
-        taken += runCatching { config.getSubsection("gui.close").getSlotLocations("location") }.getOrDefault(emptyList())
+        val taken = placed.flatMap { it.second }.toSet() + buttonSlots()
         val free = (2 until rows).flatMap { row -> (2..8).map { SlotLocation(row, it) } }.filter { it !in taken }.toMutableList()
         return placed.mapNotNull { (group, locations) ->
             if (locations.isNotEmpty()) {
