@@ -337,6 +337,10 @@ object LevelService : Listener {
         if (carriedOut.isNotEmpty()) {
             plugin.logger.info("Carried out ${carriedOut.size} change(s) made to ${player.name}'s level while they were offline.")
         }
+        if (carriedOut.isNotEmpty()) {
+            // before the changes stop counting as waiting, or an offline look at the level after a crash misses them
+            flushRow(player, session)
+        }
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("offline changes") {
             store.database().tx().inTransaction { tx ->
@@ -484,7 +488,8 @@ object LevelService : Listener {
         val expression = track.valueExpression ?: return null
         val reading = read(player, expression)
         val value = reading.value
-        if (value == null && unreadableTracks.add(track.id)) {
+        // for a missing plugin, one line when the tracks load says it
+        if (value == null && track.missingPlugins.isEmpty() && unreadableTracks.add(track.id)) {
             plugin.logger.warning("Track ${track.id}: its value read as '${reading.text.take(100)}' for ${player.name}, which is " +
                     "not a number, so the track does not move. Is the plugin behind $expression installed? " +
                     "(Said once per track until a reload.)")

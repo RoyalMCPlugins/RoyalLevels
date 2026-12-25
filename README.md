@@ -39,8 +39,9 @@ Every folder has an `_example.yml` with every option explained. The id is the fi
 
 ## Ready-made tracks
 
-The tracks that come with the plugin are only examples. `/royallevels generate` writes the rest for you: one
-track for every EcoSkills skill, EcoCollections collection, EcoJobs job, EcoPets pet and EcoMinions minion tier on
+The tracks that come with the plugin are only examples. One that reads a plugin you don't have, such as the wheat
+collection without EcoCollections, does no harm: it just does not move, and you can delete its file.
+`/royallevels generate` writes the rest for you: one track for every EcoSkills skill, EcoCollections collection, EcoJobs job, EcoPets pet and EcoMinions minion tier on
 the server, and for the RoyalSkyblock island level, the bank (RoyalSkyblock or RoyalBank), RoyalSacks,
 RoyalContests and RoyalGarden (Garden level, visitors served and the milestones of every crop).
 `/royallevels generate <source>` does one of them.
