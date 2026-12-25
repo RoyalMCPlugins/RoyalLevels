@@ -1,6 +1,7 @@
 package com.mystipixel.royallevels.seasons
 
 import com.mystipixel.royalcommon.config.Yaml
+import com.mystipixel.royalcommon.storage.Dialect
 import com.mystipixel.royallevels.core.SeasonCalendar
 import com.mystipixel.royallevels.hooks.Boards
 import com.mystipixel.royallevels.hooks.ProfileHook
@@ -52,6 +53,20 @@ object Seasons {
     @Volatile
     var known: List<Season> = emptyList()
         private set
+
+    @Volatile
+    private var looked = false
+
+    /** Whether it is known that no season is running, so XP earned now belongs to none. */
+    val noneRunning: Boolean
+        get() = looked && known.none { it.active() }
+
+    /** On a network another server may start or end a season: this one hears of it with every leaderboard update. */
+    fun keepUp() {
+        if (plugin.store()?.database()?.dialect() == Dialect.MYSQL) {
+            refreshKnown()
+        }
+    }
 
     /** The season on the season board: the running one, else the last one. */
     fun shown(): Season? = known.firstOrNull { it.active() } ?: known.firstOrNull()
@@ -202,6 +217,7 @@ object Seasons {
             val old = known
             val now = store.database().tx().inTransaction { tx -> store.seasons(tx) }
             known = now
+            looked = true
             if (old != now) {
                 // possibly by another server that shares the database: winners online here get their reward too
                 recheck = true

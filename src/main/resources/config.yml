@@ -188,7 +188,7 @@ gui:
       - "211111112"
       - "210000012"
       - "210000012"
-      - "211111112"
+      - "211101112"
       - "211101112"
 
   player-info:
@@ -206,6 +206,27 @@ gui:
       - " &fRank: &e%royallevels_rank%"
       - "&f"
       - "&eClick to view Level Progression!"
+
+  # The tracks the player is closest to a new tier on.
+  # The icon is not shown if its slot is already used by a group or a custom slot.
+  next-steps:
+    row: 5
+    column: 5
+    locations: [ ] # Optional list of row/column slots; if set, the button shows in each of them instead of row/column
+
+    enabled: true
+    item: compass
+    name: "&eWhat to do next"
+    amount: 5 # How many tracks to list, up to 10
+    lore:
+      - "&7You are closest to a new tier on:"
+      - "&f"
+      - "%tracks%" # One line for each track
+    # The line of one track, also used by %royallevels_next_1%, %royallevels_next_2% and so on.
+    # %tier% is the tier being worked on, and %tier_xp% is the level XP it gives.
+    line: "&8» &f%track% &7%tier%/%max_tier% &8(&e%percent%%&8) &a+%tier_xp% XP"
+    # Shown instead of the lines when every track is complete
+    none: "&aYou have completed every track!"
 
   # The groups (from the groups folder) are placed by their own gui.position.
 
@@ -477,3 +498,5 @@ generate:
   bank: 10
   sacks: 5
   contests: 5
+  garden: 5 # Garden level, and visitors served
+  garden-milestones: 1 # Every crop has a track of its own

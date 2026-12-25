@@ -28,6 +28,7 @@ object LevelPlaceholders {
         PlayerPlaceholder(plugin, "rank") { player ->
             Boards.rank(player.uniqueId)?.toString() ?: plugin.langYml.getString("top.empty-position")
         }.register()
+        NextSteps.registerPlaceholders()
         PlayerlessPlaceholder(plugin, "max_level") { LevelSettings.displayMaxLevel().toString() }.register()
     }
 }

@@ -20,6 +20,9 @@ object Tracks : RegistrableCategory<Track>("track", "tracks"), SelfLoading {
         "percentage_progress", "prefix", "rank", "max_level", "top", "ironman", "season", "season_name"
     )
 
+    /** %royallevels_next_1% and so on. */
+    val RESERVED_PATTERN = Regex("next_\\d+(_name|_tier|_percent|_xp)?")
+
     private var previous: Map<String, Track> = emptyMap()
 
     private var frozen = false

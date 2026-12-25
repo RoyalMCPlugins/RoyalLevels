@@ -18,7 +18,7 @@ update-triggers:
 tier-formula: "%tier%"
 max-tier: 50
 
-tier-xp: 5
+tier-xp: "5 * ceil(%tier% / 10)" # 5 for levels 1-10, 10 for 11-20, and so on
 
 tier-up-effects: [ ]
 completion-effects: [ ]

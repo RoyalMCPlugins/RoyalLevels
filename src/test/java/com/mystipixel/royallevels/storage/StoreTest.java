@@ -1,5 +1,7 @@
 package com.mystipixel.royallevels.storage;
 
+import com.mystipixel.royallevels.core.Curve;
+import com.mystipixel.royallevels.core.LevelTable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,6 +11,7 @@ import java.io.File;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -143,11 +146,131 @@ class StoreTest {
         assertEquals(60.0, store.seasonGains(season.id()).get(alice));
     }
 
+    /** {@code offSeason} is the profile's whole count, as LevelData keeps it. */
     private void save(UUID player, double xp, double offSeason) throws Exception {
+        save(player, xp, offSeason, "one");
+    }
+
+    private void save(UUID player, double xp, double offSeason, String ledger) throws Exception {
         db.tx().inTransaction(tx -> {
-            store.saveProfile(tx, new ProfileRow(player, "main", "p", false, 0, xp, offSeason));
+            store.saveProfile(tx, new ProfileRow(player, "main", "p", false, 0, xp, offSeason, ledger));
             return null;
         });
+    }
+
+    @Test
+    void xpEarnedBetweenSeasonsDoesNotCountWhenItsWriteWasLost() throws Exception {
+        save(alice, 100, 0);
+        // 70 more earned with no season running, but the server crashed before the next write; then a season starts
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, 170, 70);
+        assertTrue(store.seasonGains(season.id()).isEmpty());
+        save(alice, 170, 70); // written again: taken out once
+        save(alice, 180, 70);
+        assertEquals(10.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    @Test
+    void offSeasonXpWrittenBeforeTheSeasonIsNotTakenOutAgain() throws Exception {
+        save(alice, 100, 0);
+        save(alice, 170, 70);
+        Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
+        save(alice, 200, 70);
+        assertEquals(30.0, store.seasonGains(season.id()).get(alice));
+        // a value saved by an older version has lost the count: a new one begins at 0
+        save(alice, 205, 0, "two");
+        assertEquals(35.0, store.seasonGains(season.id()).get(alice));
+        save(alice, 215, 10, "two");
+        assertEquals(35.0, store.seasonGains(season.id()).get(alice));
+    }
+
+    private StoredLevel find(String name) throws Exception {
+        return db.tx().inTransaction(tx -> store.find(tx, name));
+    }
+
+    private void change(String name, OfflineChange.Kind kind, double amount) throws Exception {
+        StoredLevel target = find(name);
+        db.tx().inTransaction(tx -> {
+            store.addChange(tx, target, kind, amount);
+            return null;
+        });
+    }
+
+    private void saveNamed(UUID player, String profile, String name, int level, double xp) throws Exception {
+        db.tx().inTransaction(tx -> {
+            store.saveProfile(tx, new ProfileRow(player, profile, name, false, level, xp));
+            return null;
+        });
+        Thread.sleep(5); // the last profile played is the one written last
+    }
+
+    private static final LevelTable TABLE = new LevelTable(new Curve() {
+        @Override
+        public double xpToReach(int level) {
+            return 100;
+        }
+
+        @Override
+        public int maxLevel() {
+            return 50;
+        }
+    });
+
+    @Test
+    void anOfflinePlayerIsFoundOnTheProfileTheyLastPlayed() throws Exception {
+        saveNamed(alice, "a1", "Alice", 9, 900);
+        saveNamed(alice, "a2", "Alice", 2, 250);
+        assertNull(find("Nobody"));
+        StoredLevel found = find("aLiCe");
+        assertEquals(alice, found.player());
+        assertEquals("a2", found.profileKey());
+        assertEquals(2, found.level());
+
+        change("Alice", OfflineChange.Kind.GIVE, 100);
+        change("Alice", OfflineChange.Kind.GIVE, 60);
+        StoredLevel now = find("Alice").withWaiting(TABLE, true);
+        assertEquals(410.0, now.totalXp());
+        assertEquals(4, now.level());
+        change("Alice", OfflineChange.Kind.SET, 1);
+        now = find("Alice").withWaiting(TABLE, true);
+        assertEquals(100.0, now.totalXp());
+        assertEquals(1, now.level());
+    }
+
+    @Test
+    void changesAreKeptUntilTheSavedDataHasThem() throws Exception {
+        saveNamed(alice, "a1", "Alice", 1, 100);
+        change("Alice", OfflineChange.Kind.GIVE, 5);
+        change("Alice", OfflineChange.Kind.GIVE, 6);
+        assertEquals(Map.of(alice, Set.of("a1")), db.tx().inTransaction(tx -> store.waitingChanges(tx)));
+        List<Long> ids = find("Alice").waiting().stream().map(OfflineChange::id).toList();
+        db.tx().inTransaction(tx -> {
+            store.settleChanges(tx, ids, List.of());
+            return null;
+        });
+        assertTrue(db.tx().inTransaction(tx -> store.waitingChanges(tx)).isEmpty());
+        assertTrue(find("Alice").waiting().isEmpty());
+        assertEquals(2, db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).size());
+        db.tx().inTransaction(tx -> {
+            store.settleChanges(tx, List.of(), ids);
+            return null;
+        });
+        assertTrue(db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).isEmpty());
+    }
+
+    @Test
+    void anOfflineResetTakesThemOffTheBoardsAndDropsWhatWaited() throws Exception {
+        saveNamed(alice, "a1", "Alice", 3, 300);
+        change("Alice", OfflineChange.Kind.GIVE, 5);
+        change("Alice", OfflineChange.Kind.RESET, 0);
+        assertTrue(store.bestTotals(false).isEmpty());
+        StoredLevel found = find("alice"); // still known by name
+        assertEquals(1, found.waiting().size());
+        assertEquals(0, found.withWaiting(TABLE, true).level());
+        change("Alice", OfflineChange.Kind.GIVE, 250);
+        assertEquals(2, find("Alice").withWaiting(TABLE, true).level());
+        db.tx().inTransaction(tx -> store.deleteProfile(tx, "a1"));
+        assertNull(find("Alice"));
     }
 
     @Test
@@ -158,7 +281,7 @@ class StoreTest {
         save(alice, 640, 500);
         assertEquals(40.0, store.seasonGains(season.id()).get(alice));
         // that track is removed again: the gain stays
-        save(alice, 140, -500);
+        save(alice, 140, 0);
         assertEquals(40.0, store.seasonGains(season.id()).get(alice));
     }
 
@@ -167,7 +290,7 @@ class StoreTest {
         Season season = db.tx().inTransaction(tx -> store.startSeason(tx, "one"));
         save(alice, 500, 500);
         assertTrue(store.seasonGains(season.id()).isEmpty());
-        save(alice, 530, 0);
+        save(alice, 530, 500);
         assertEquals(30.0, store.seasonGains(season.id()).get(alice));
     }
 

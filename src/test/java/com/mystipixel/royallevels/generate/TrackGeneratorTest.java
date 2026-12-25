@@ -181,4 +181,58 @@ class TrackGeneratorTest {
         run(Set.of("EcoSkills"));
         assertEquals(2, read("tracks/skills/skill_mining.yml").getInt("max-tier"));
     }
+
+    private static final String GARDEN = "RoyalSkyblock/extensions/RoyalGarden/";
+
+    @Test
+    void aGardenGetsItsLevelVisitorsAndAMilestoneTrackForEachCrop() throws Exception {
+        file(GARDEN + "levels.yml", "enabled: true\nmax-level: 15\nxp:\n  first: 50\n");
+        file(GARDEN + "visitors.yml", "enabled: true\n");
+        file(GARDEN + "milestones.yml", """
+                default-tiers:
+                  first: 30
+                  count: 30
+                crops:
+                  wheat:
+                    display-name: "Wheat"
+                    icon: wheat
+                  sugar-cane:
+                    tiers:
+                      amounts: [ 10, 10, 50, 100 ]
+                """);
+        Result result = run(Set.of("RoyalGarden"));
+        assertEquals(2, result.written().get(Source.GARDEN));
+        assertEquals(2, result.written().get(Source.GARDEN_MILESTONES));
+        assertEquals(List.of("garden"), result.groups());
+        YamlConfiguration level = read("tracks/garden/garden_level.yml");
+        assertEquals("%royalgarden_level%", level.getString("value"));
+        assertEquals("%tier% + 1", level.getString("tier-formula")); // everyone has level 1
+        assertEquals(14, level.getInt("max-tier"));
+        YamlConfiguration wheat = read("tracks/garden/garden_milestone_wheat.yml");
+        assertEquals("%royalgarden_milestone_wheat_tier%", wheat.getString("value"));
+        assertEquals(30, wheat.getInt("max-tier"));
+        assertEquals(1, wheat.getInt("tier-xp"));
+        YamlConfiguration cane = read("tracks/garden/garden_milestone_sugar_cane.yml");
+        assertEquals("%royalgarden_milestone_sugar-cane_tier%", cane.getString("value"));
+        assertEquals(3, cane.getInt("max-tier"));
+        assertEquals(0, run(Set.of("RoyalGarden")).total());
+        assertEquals("garden-milestones", Source.GARDEN_MILESTONES.id());
+    }
+
+    @Test
+    void whatIsTurnedOffInTheGardenGetsNoTrack() throws Exception {
+        file(GARDEN + "levels.yml", "enabled: false\n");
+        file(GARDEN + "visitors.yml", "enabled: false\n");
+        file(GARDEN + "milestones.yml", "enabled: false\ncrops:\n  wheat:\n    icon: wheat\n");
+        assertEquals(0, run(Set.of("RoyalGarden")).total());
+    }
+
+    @Test
+    void theShippedSkillTracksPayAsMuchAsAGeneratedOne() throws Exception {
+        for (String skill : List.of("farming", "mining")) {
+            YamlConfiguration track = new YamlConfiguration();
+            track.loadFromString(Files.readString(Path.of("src/main/resources/tracks/skills/" + skill + ".yml")));
+            assertEquals(Source.SKILLS.defaultTierXp, track.getString("tier-xp"));
+        }
+    }
 }

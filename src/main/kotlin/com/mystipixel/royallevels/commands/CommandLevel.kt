@@ -46,16 +46,24 @@ object CommandLevel : PluginCommand(
             sender.sendMessage(plugin.langYml.getMessage("no-permission"))
             return
         }
-        val target = notifyPlayerRequired(args[0], "invalid-player")
-        if (!LevelService.isLoaded(target)) {
-            sender.sendMessage(plugin.langYml.getMessage("not-loaded").replace("%player%", target.name))
-            return
-        }
+        OfflineLevels.find(sender, args[0], online = { target ->
+            if (LevelService.isLoaded(target)) {
+                show(sender, target.savedDisplayName, LevelService.level(target), LevelService.totalXp(target))
+            } else {
+                sender.sendMessage(plugin.langYml.getMessage("not-loaded").replace("%player%", target.name))
+            }
+        }, offline = {
+            val now = OfflineLevels.counted(it)
+            show(sender, it.name(), now.level(), now.totalXp())
+        })
+    }
+
+    private fun show(sender: CommandSender, name: String, level: Int, totalXp: Double) {
         sender.sendMessage(
             plugin.langYml.getMessage("other-level", StringUtils.FormatOption.WITHOUT_PLACEHOLDERS)
-                .replace("%player%", target.savedDisplayName)
-                .replace("%level%", LevelService.level(target).toString())
-                .replace("%total_xp%", LevelService.totalXp(target).pretty())
+                .replace("%player%", name)
+                .replace("%level%", level.toString())
+                .replace("%total_xp%", totalXp.pretty())
                 .formatEco()
         )
     }

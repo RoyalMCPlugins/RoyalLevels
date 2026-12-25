@@ -14,7 +14,9 @@ import com.mystipixel.royallevels.plugin
 import com.mystipixel.royallevels.pretty
 import com.mystipixel.royallevels.rewards.Rewards
 import com.mystipixel.royallevels.seasons.Seasons
+import com.mystipixel.royallevels.storage.OfflineChange
 import com.mystipixel.royallevels.storage.ProfileRow
+import com.mystipixel.royallevels.storage.StoredLevel
 import com.mystipixel.royallevels.tracks.CountType
 import com.mystipixel.royallevels.tracks.Track
 import com.mystipixel.royallevels.tracks.Tracks
@@ -49,7 +51,9 @@ import org.bukkit.event.player.PlayerQuitEvent
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.function.Function
 
 /**
  * Every player's level: loading it with their profile, reading and counting tracks, working out XP and
@@ -107,6 +111,7 @@ object LevelService : Listener {
         session.profile = null
         session.rewardLevels = emptyMap()
         session.rewardsFor = 0
+        session.nextSteps = null
         session.unreadable = null
         session.pendingReads.clear()
         player.toDispatcher().updateHolders()
@@ -181,17 +186,17 @@ object LevelService : Listener {
                         plugin.logger.warning("Could not read ${player.name}'s paid level-up effects (${error.message}); " +
                                 "their level-up effects are held back until it can be read.")
                     }
-                    finishLoad(player, session, token, key, ironman, data, paid)
+                    finishLoad(player, session, token, key, ironman, data, raw, paid)
                 }
             }
         } else {
-            finishLoad(player, session, token, key, ironman, data, null)
+            finishLoad(player, session, token, key, ironman, data, raw, null)
         }
     }
 
-    /** [paid] is the per-player record from the database, or null when it was not read. */
+    /** [raw] is what [data] was read from; [paid] is the per-player record from the database, or null when it was not read. */
     private fun finishLoad(player: Player, session: Session, token: Int, key: String, ironman: Boolean,
-                           data: LevelData, paid: Int?) {
+                           data: LevelData, raw: String, paid: Int?) {
         if (session.token != token || !player.isOnline || sessions[player.uniqueId] !== session) {
             return
         }
@@ -204,20 +209,118 @@ object LevelService : Listener {
         session.coopLeft = false
         session.ironman = ironman
         session.data = data
+        session.savedChanges = data.changes().toSet()
         session.pendingRow = PendingRow()
         session.readScheduled = false
         applyPaid(player, session, paid)
         session.totalXp = totalXp(data)
         // XP that changed while they were away came from the config, not from playing
-        data.total()?.let { session.pendingRow.offSeasonXp.add(session.totalXp - it) }
+        data.total()?.let { data.addOffSeason(session.totalXp - it) }
         applyRewards(session, data.level())
         player.toDispatcher().updateHolders()
-        session.lastEncoded = data.encode()
+        // what is saved, not what it would be saved as now: the first read below saves the difference
+        session.lastEncoded = raw
         // a fresh row: the table may be new, or tier-xp may have changed while they were away
         session.rowDirty = true
         readAll(player, session)
         if (session.profile == key) {
             Seasons.check(player.uniqueId, key, tellWaiting = true)
+            checkChanges(player, session)
+        }
+    }
+
+    // ---- changes made while the player was offline ----
+
+    /** Looks for changes staff made to this profile while the player was offline, and carries them out. */
+    private fun checkChanges(player: Player, session: Session) {
+        val key = session.profile ?: return
+        val store = plugin.store() ?: return
+        plugin.dbExecutor()?.submit("offline changes", Callable {
+            store.database().tx().inTransaction { tx -> store.changes(tx, player.uniqueId, key, false) }
+        })?.whenComplete { found: List<OfflineChange>?, _: Throwable? ->
+            if (found.isNullOrEmpty()) {
+                return@whenComplete
+            }
+            // dropped by a reload at worst: findChanges looks again
+            plugin.scheduler.global().run {
+                if (player.isOnline && sessions[player.uniqueId] === session && session.ready && session.profile == key) {
+                    carryOut(player, session, key, found)
+                }
+            }
+        }
+    }
+
+    /** Changes for players who are online by now, here or on another server when the command was used. */
+    private fun findChanges() {
+        val store = plugin.store() ?: return
+        plugin.dbExecutor()?.submit("offline changes", Callable {
+            store.database().tx().inTransaction { tx -> store.waitingChanges(tx) }
+        })?.whenComplete { waiting: Map<UUID, Set<String>>?, _: Throwable? ->
+            if (waiting.isNullOrEmpty()) {
+                return@whenComplete
+            }
+            plugin.scheduler.global().run {
+                for ((uuid, profiles) in waiting) {
+                    val player = Bukkit.getPlayer(uuid) ?: continue
+                    val session = ready(player) ?: continue
+                    if (session.profile in profiles) {
+                        checkChanges(player, session)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The id of every change is saved in the same value as what it changed, so it happens once: a change that a
+     * crash took back is not in the value that is loaded next, and is carried out again.
+     */
+    private fun carryOut(player: Player, session: Session, key: String, found: List<OfflineChange>) {
+        val ids = found.map { it.id() }.toSet()
+        val before = session.data ?: return
+        before.changes(before.changes().filter { it in ids })
+        val todo = found.filter { it.id() !in before.changes() }
+        for (change in todo) {
+            val data = session.data
+            if (data == null || session.profile != key) {
+                break // an effect moved them to another profile: the rest waits
+            }
+            data.addChange(change.id())
+            when (change.kind()) {
+                OfflineChange.Kind.GIVE -> giveLevelXp(player, change.amount(), multiply = false)
+                OfflineChange.Kind.SET -> setLevel(player, change.amount().toInt())
+                OfflineChange.Kind.RESET -> {
+                    // gone since the command, unless this session wrote it again before it got here
+                    plugin.store()?.let { store ->
+                        plugin.dbExecutor()?.submit("reset profile") {
+                            store.database().tx().inTransaction { tx ->
+                                store.deleteLine(tx, player.uniqueId, key)
+                                null
+                            }
+                            Boards.markChanged()
+                        }
+                    }
+                    startOver(player, session)
+                }
+            }
+        }
+        // saves the ids also when nothing changed, for example because another plugin cancelled the XP
+        commit(player, session, emptyList(), quiet = true)
+        val done = session.data?.takeIf { session.profile == key }?.changes()?.toSet() ?: return
+        val saved = session.savedChanges.filter { it in ids }
+        val carriedOut = todo.map { it.id() }.filter { it in done }
+        if (carriedOut.isEmpty() && saved.isEmpty()) {
+            return
+        }
+        if (carriedOut.isNotEmpty()) {
+            plugin.logger.info("Carried out ${carriedOut.size} change(s) made to ${player.name}'s level while they were offline.")
+        }
+        val store = plugin.store() ?: return
+        plugin.dbExecutor()?.submit("offline changes") {
+            store.database().tx().inTransaction { tx ->
+                store.settleChanges(tx, carriedOut, saved)
+                null
+            }
         }
     }
 
@@ -329,6 +432,12 @@ object LevelService : Listener {
         }
         // progress made before the track was first read is not progress made this season
         commit(player, session, changes, summary = summary, offSeason = changes.filter { it.quiet }.sumOf { it.xp })
+    }
+
+    /** How far the value of a track is toward going up by one, from 0 up to 1, as the plugin behind it shows it. */
+    fun valueProgress(player: Player, track: Track): Double {
+        val expression = track.progressExpression ?: return 0.0
+        return ((read(player, expression).value ?: 0.0) / 100).coerceIn(0.0, 0.99)
     }
 
     /** What a track's value reads as right now: the text the placeholders gave, and its number if it is one. */
@@ -488,13 +597,19 @@ object LevelService : Listener {
             return resetUnreadable(player, raw)
         }
         val session = ready(player) ?: return false
+        deleteRow(player.uniqueId, session.profile, results = true)
+        return startOver(player, session)
+    }
+
+    private fun startOver(player: Player, session: Session): Boolean {
         val old = session.data ?: return false
         val fresh = LevelData.fresh()
         fresh.paid(old.paid()) // what already ran never runs twice
+        fresh.changes(old.changes())
         session.data = fresh
         session.totalXp = 0.0
+        session.nextSteps = null
         session.pendingRow = PendingRow()
-        deleteRow(player.uniqueId, session.profile, results = true)
         readAll(player, session)
         return true
     }
@@ -599,10 +714,11 @@ object LevelService : Listener {
             profileChanged(player)
             return
         }
-        session.pendingRow.offSeasonXp.add(offSeason)
         val settings = LevelSettings.snapshot
         val oldTotal = session.totalXp
         val newTotal = totalXp(data)
+        // saved together with the XP itself, so a crash before the next leaderboard write cannot lose it
+        data.addOffSeason(if (Seasons.noneRunning) newTotal - oldTotal else offSeason)
         val computed = settings.table.progress(newTotal).level()
         val oldLevel = data.level()
         val newLevel = if (settings.keepLevel) maxOf(oldLevel, computed) else computed
@@ -901,7 +1017,34 @@ object LevelService : Listener {
 
     fun rewardLevels(player: Player): Map<String, Int> = ready(player)?.rewardLevels ?: emptyMap()
 
+    /** The level of an offline player with the waiting changes counted in, or null when they have none. Any thread. */
+    fun stored(player: UUID): CompletableFuture<StoredLevel?> {
+        val store = plugin.store()
+        val executor = plugin.dbExecutor()
+        if (store == null || executor == null) {
+            return CompletableFuture.failedFuture(IllegalStateException("the database is not open"))
+        }
+        return executor.submit("offline level", Callable {
+            store.database().tx().inTransaction { tx -> store.find(tx, player) }?.let(::counted)
+        })
+    }
+
+    fun counted(stored: StoredLevel): StoredLevel =
+        stored.withWaiting(LevelSettings.snapshot.table, LevelSettings.snapshot.keepLevel)
+
     object ApiBackend : RoyalLevelsApi.Backend {
+        override fun storedLevel(player: UUID): CompletableFuture<Int> {
+            val live = level(player)
+            return if (live >= 0) CompletableFuture.completedFuture(live)
+            else stored(player).thenApply(Function { it?.level() ?: -1 })
+        }
+
+        override fun storedTotalXp(player: UUID): CompletableFuture<Double> {
+            val live = totalXp(player)
+            return if (live >= 0) CompletableFuture.completedFuture(live)
+            else stored(player).thenApply(Function { it?.totalXp() ?: -1.0 })
+        }
+
         override fun level(player: UUID): Int {
             val online = Bukkit.getPlayer(player) ?: return -1
             return ready(online)?.data?.level() ?: -1
@@ -953,7 +1096,7 @@ object LevelService : Listener {
             if (data != null) {
                 val before = data.level()
                 val total = totalXp(data)
-                session.pendingRow.offSeasonXp.add(total - session.totalXp)
+                data.addOffSeason(total - session.totalXp)
                 session.totalXp = total
                 val gained = LevelSettings.snapshot.table.progress(total).level() - before
                 if (gained > 0) {
@@ -1004,6 +1147,8 @@ object LevelService : Listener {
                 flushPaid(player, session)
                 retryPaid(player, session)
             }
+            findChanges()
+            Seasons.keepUp()
             // queued behind the writes, so the boards re-read once they are in
             plugin.dbExecutor()?.submit("refresh leaderboards") { Boards.refreshIfChanged() }
         }
@@ -1037,9 +1182,9 @@ object LevelService : Listener {
         }
         session.rowDirty = false
         val store = plugin.store() ?: return
-        val offSeason = pending.offSeasonXp.sumThenReset()
+        val data = session.data!!
         val row = ProfileRow(player.uniqueId, session.profile!!, player.name, session.ironman,
-            session.data!!.level(), session.totalXp, offSeason)
+            data.level(), session.totalXp, data.offSeason(), data.ledger())
         plugin.dbExecutor()?.submit("save profile", Callable {
             store.database().tx().inTransaction { tx -> store.saveProfile(tx, row) }
             Boards.markChanged()
@@ -1047,7 +1192,6 @@ object LevelService : Listener {
         })?.whenComplete { _: Boolean?, error: Throwable? ->
             if (error != null) {
                 // on the database thread: tried again with the next leaderboard tick
-                pending.offSeasonXp.add(offSeason)
                 pending.retry = true
             }
         }

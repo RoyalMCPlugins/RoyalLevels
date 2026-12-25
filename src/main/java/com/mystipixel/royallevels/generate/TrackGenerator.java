@@ -39,7 +39,9 @@ public final class TrackGenerator {
         ISLAND("5"),
         BANK("10"),
         SACKS("5"),
-        CONTESTS("5");
+        CONTESTS("5"),
+        GARDEN("5"),
+        GARDEN_MILESTONES("1");
 
         /** The tier-xp used when config.yml has none for this source. */
         public final String defaultTierXp;
@@ -49,7 +51,7 @@ public final class TrackGenerator {
         }
 
         public String id() {
-            return name().toLowerCase(Locale.ROOT);
+            return name().toLowerCase(Locale.ROOT).replace('_', '-');
         }
 
         public static Source byId(String id) {
@@ -61,6 +63,9 @@ public final class TrackGenerator {
             return null;
         }
     }
+
+    /** The name {@code installed} is asked for: RoyalGarden is not a plugin but an extension of RoyalSkyblock. */
+    public static final String GARDEN_PLUGIN = "RoyalGarden";
 
     /**
      * @param written  track files written, by source; a source with nothing to write is there with 0
@@ -141,6 +146,7 @@ public final class TrackGenerator {
             case SACKS -> installed.test("RoyalSacks");
             // RoyalContests counts per player, not per profile, so every new profile would be paid for old contests
             case CONTESTS -> installed.test("RoyalContests") && !installed.test("RoyalSkyblock");
+            case GARDEN, GARDEN_MILESTONES -> installed.test(GARDEN_PLUGIN);
         };
     }
 
@@ -167,6 +173,8 @@ public final class TrackGenerator {
                 case BANK -> bank();
                 case SACKS -> sacks();
                 case CONTESTS -> contests();
+                case GARDEN -> garden();
+                case GARDEN_MILESTONES -> gardenMilestones();
             }
         }
         if (!lentPets.isEmpty()) {
@@ -346,6 +354,71 @@ public final class TrackGenerator {
         }
     }
 
+    private void garden() throws IOException {
+        YamlConfiguration levels = gardenFile("levels.yml");
+        // with levels off, RoyalGarden tells everyone they are at the highest one
+        if (levels != null && levels.getBoolean("enabled", true)) {
+            List<?> amounts = levels.getList("xp.amounts", List.of());
+            int highest = amounts.isEmpty() ? levels.getInt("max-level", 15) : increasing(amounts) + 1;
+            track(Source.GARDEN, "garden_level", "&2Garden Level", "wheat", "Raise your Garden level to progress.",
+                    "%royalgarden_level%", "garden_level_up", pastTheFirst(highest));
+        }
+        YamlConfiguration visitors = gardenFile("visitors.yml");
+        if (visitors != null && visitors.getBoolean("enabled", true)) {
+            track(Source.GARDEN, "garden_visitors", "&2Garden Visitors", "villager_spawn_egg",
+                    "Serve visitors in your Garden to progress.", "%royalgarden_visitors_served%",
+                    "garden_visitor_served", amounts(1, 10, 25, 50, 100, 250, 500, 1000));
+        }
+    }
+
+    private void gardenMilestones() throws IOException {
+        YamlConfiguration config = gardenFile("milestones.yml");
+        ConfigurationSection crops = config == null || !config.getBoolean("enabled", true) ? null
+                : config.getConfigurationSection("crops");
+        if (crops == null) {
+            return;
+        }
+        for (String key : crops.getKeys(false)) {
+            String crop = key.toLowerCase(Locale.ROOT);
+            int tiers = milestoneTiers(crops.getConfigurationSection(key + ".tiers"));
+            if (tiers == 0) {
+                tiers = milestoneTiers(config.getConfigurationSection("default-tiers"));
+            }
+            String name = crops.getString(key + ".display-name");
+            track(Source.GARDEN_MILESTONES, "garden_milestone_" + crop.replace('-', '_'),
+                    name(name == null ? null : name + " Milestones", crop + "_milestones", "&2"),
+                    crops.getString(key + ".icon", "wheat"), "Harvest this crop in your Garden to progress.",
+                    "%royalgarden_milestone_" + crop + "_tier%", "garden_milestone", everyLevel(tiers));
+        }
+    }
+
+    /** How many tiers RoyalGarden makes of a {@code tiers} section: a list of totals, or a curve. */
+    private static int milestoneTiers(ConfigurationSection section) {
+        if (section == null) {
+            return 0;
+        }
+        List<?> amounts = section.getList("amounts", List.of());
+        return amounts.isEmpty() ? section.getInt("count", 25) : increasing(amounts);
+    }
+
+    /** RoyalGarden leaves out a total that is not above the one before it. */
+    private static int increasing(List<?> amounts) {
+        int count = 0;
+        long previous = 0;
+        for (Object amount : amounts) {
+            if (amount instanceof Number number && number.longValue() > previous) {
+                previous = number.longValue();
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private YamlConfiguration gardenFile(String name) {
+        Path file = plugins.resolve("RoyalSkyblock/extensions/RoyalGarden").resolve(name);
+        return Files.isRegularFile(file) ? load(file) : null;
+    }
+
     // ---- tiers ----
 
     private static List<String> everyLevel(int levels) {
@@ -430,7 +503,8 @@ public final class TrackGenerator {
     /** The group the source's tracks go in, written first if the server does not have it. */
     private String group(Source source) throws IOException {
         String id = switch (source) {
-            case SKILLS, COLLECTIONS, JOBS, PETS, MINIONS -> source.id();
+            case SKILLS, COLLECTIONS, JOBS, PETS, MINIONS, GARDEN -> source.id();
+            case GARDEN_MILESTONES -> Source.GARDEN.id();
             default -> "progress";
         };
         List<Path> files = ymlFiles(data.resolve("groups"));
@@ -443,6 +517,7 @@ public final class TrackGenerator {
             case JOBS -> List.of("&6Jobs", "iron_pickaxe", "&7Level up your jobs.");
             case PETS -> List.of("&dPets", "bone", "&7Level up your pets.");
             case MINIONS -> List.of("&bMinions", "hopper", "&7Unlock new minion tiers.");
+            case GARDEN, GARDEN_MILESTONES -> List.of("&2Garden", "wheat", "&7Grow your Garden.");
             default -> List.of("&dProgress", "experience_bottle", "&7Everything else you have done.");
         };
         List<String> out = new ArrayList<>(List.of(

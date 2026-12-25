@@ -1,10 +1,12 @@
 package com.mystipixel.royallevels.core;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.TreeMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -15,7 +17,7 @@ import java.util.regex.Pattern;
  * track would leak progress between profiles when a track file is removed. Track values whose file is
  * gone are kept, so putting the file back restores them.
  *
- * <p>Format: {@code 1;b=<bonus>;l=<level>;p=<paid>;s=<0|1>;n=<total>;k=<id>,<id>;t=<id>:<value>,<id>:<value>}.
+ * <p>Format: {@code 1;b=<bonus>;l=<level>;p=<paid>;s=<0|1>;n=<total>;f=<off-season XP>@<ledger>;c=<id>,<id>;k=<id>,<id>;t=<id>:<value>,<id>:<value>}.
  */
 public final class LevelData {
 
@@ -29,6 +31,9 @@ public final class LevelData {
     private int paid;
     private boolean seeded;
     private Double total;
+    private double offSeason;
+    private String ledger = newLedger();
+    private final Set<Long> changes = new TreeSet<>();
 
     public static LevelData fresh() {
         return new LevelData();
@@ -121,6 +126,47 @@ public final class LevelData {
     }
 
     /**
+     * All the XP of this profile that no season may count: earned while none ran, old progress counted late, config
+     * changes and admin corrections. It is saved in the same value as the XP itself, so a crash cannot separate them.
+     */
+    public double offSeason() {
+        return offSeason;
+    }
+
+    public void addOffSeason(double xp) {
+        if (Double.isFinite(xp)) {
+            offSeason += xp;
+        }
+    }
+
+    /**
+     * Names the count in {@link #offSeason}. A new one begins with a new profile, a reset, or a value saved by a
+     * version that did not keep it, and the database then does not compare it with the count it knew before.
+     */
+    public String ledger() {
+        return ledger;
+    }
+
+    private static String newLedger() {
+        return Long.toHexString(ThreadLocalRandom.current().nextLong());
+    }
+
+    /** Ids of the changes staff made while the player was offline that this value already has in it. */
+    public Set<Long> changes() {
+        return Collections.unmodifiableSet(changes);
+    }
+
+    public void changes(Collection<Long> ids) {
+        Set<Long> copy = Set.copyOf(ids);
+        changes.clear();
+        changes.addAll(copy);
+    }
+
+    public void addChange(long id) {
+        changes.add(id);
+    }
+
+    /**
      * The paid record out of a value that {@link #decode} refuses, or 0. A profile that is reset because its
      * value is damaged keeps it, so its level-up effects do not run a second time.
      */
@@ -137,6 +183,15 @@ public final class LevelData {
         out.append(";s=").append(seeded ? 1 : 0);
         if (total != null) {
             out.append(";n=").append(total);
+        }
+        out.append(";f=").append(offSeason).append('@').append(ledger);
+        if (!changes.isEmpty()) {
+            out.append(";c=");
+            boolean firstId = true;
+            for (long id : changes) {
+                out.append(firstId ? "" : ",").append(id);
+                firstId = false;
+            }
         }
         out.append(";k=").append(String.join(",", seen));
         out.append(";t=");
@@ -178,6 +233,19 @@ public final class LevelData {
                     case "l" -> data.level(Integer.parseInt(value));
                     case "p" -> data.paid(Integer.parseInt(value));
                     case "n" -> data.total(Double.parseDouble(value));
+                    case "f" -> {
+                        int at = value.indexOf('@');
+                        if (at < 1) {
+                            return null;
+                        }
+                        data.addOffSeason(Double.parseDouble(value.substring(0, at)));
+                        data.ledger = value.substring(at + 1);
+                    }
+                    case "c" -> {
+                        for (String id : value.split(",")) {
+                            data.changes.add(Long.parseLong(id));
+                        }
+                    }
                     case "s" -> data.seeded(value.equals("1"));
                     case "k" -> {
                         if (value.isEmpty()) {
