@@ -97,7 +97,8 @@ board their best Ironman profile, and the season board the most level XP gained 
 `/royallevels season start <name>`. Seasons never touch levels or rewards.
 The season board only counts progress made while the season runs: XP earned between seasons, from a new track's
 first reading, from a changed `tier-xp`, or from `/royallevels set` and `settrack` is left out. XP from `/royallevels give` does count,
-since other plugins use that command to hand out rewards. `storage` in `config.yml`
+since other plugins use that command to hand out rewards. On a network, the other servers notice a new season with
+their next leaderboard update, so XP earned there in the first seconds is not counted. `storage` in `config.yml`
 selects SQLite (default) or MySQL. When a season ends its standings are final and kept: `/level top season <name>`
 shows them, even after a profile is deleted. Only `/royallevels reset` takes a player out of them. Boards update every `leaderboard.update-interval` seconds (10 by default).
 

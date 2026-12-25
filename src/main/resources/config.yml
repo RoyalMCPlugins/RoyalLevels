@@ -208,7 +208,7 @@ gui:
       - "&eClick to view Level Progression!"
 
   # The tracks the player is closest to a new tier on.
-  # The icon is not shown if its slot is already used by a group or a custom slot.
+  # The icon is not shown where something else in the menu already is.
   next-steps:
     row: 5
     column: 5

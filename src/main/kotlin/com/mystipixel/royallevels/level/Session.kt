@@ -67,6 +67,10 @@ class Session(val uuid: UUID) {
     @Volatile
     var nextSteps: Pair<Long, List<NextSteps.Step>>? = null
 
+    /** When another thread last had it worked out again. */
+    @Volatile
+    var nextStepsAsked = 0L
+
     val pendingReads = HashSet<String>()
     var readScheduled = false
 

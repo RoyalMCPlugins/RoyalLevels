@@ -36,7 +36,7 @@ internal object OfflineLevels {
         }
         answerLater(sender, executor.submit("find level", Callable {
             store.database().tx().inTransaction { tx -> store.find(tx, name) }
-        })) { found: StoredLevel?, error ->
+        }), slow = "lookup-slow") { found: StoredLevel?, error ->
             // they may have joined in the meantime
             val joined = Bukkit.getPlayerExact(name) ?: found?.let { Bukkit.getPlayer(it.player()) }
             when {

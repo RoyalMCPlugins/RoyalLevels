@@ -44,6 +44,7 @@ messages:
   reload-problems: "&cSome of it could not be loaded. See the console."
   menu-error: "&cThis menu could not be loaded. Ask an admin to check the console."
   storage-slow: "&eThe database is slow to answer. The command is still running; check again in a moment."
+  lookup-slow: "&cThe database is slow to answer. Nothing was changed; try again in a moment."
   storage-error: "&cThe database could not be reached. See the console."
 
 line-wrap-color: "&8"

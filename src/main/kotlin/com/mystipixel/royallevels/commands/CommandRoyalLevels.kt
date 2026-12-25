@@ -416,7 +416,7 @@ object CommandRoyalLevels : PluginCommand(
                 // from the change itself, so it also happens when the console gave up waiting
                 future.whenComplete { _: Season?, _: Throwable? -> Seasons.changed() }
             }
-            answerLater(sender, future, answer)
+            answerLater(sender, future, answer = answer)
         }
 
         private fun list(sender: CommandSender, seasons: List<Season>?) {

@@ -33,7 +33,7 @@ object NextSteps {
         val xp: String get() = track.ladder.xpOf(step.tier()).pretty()
     }
 
-    /** The closest first, at most [MOST]. Empty while their level is loading and when everything is complete. */
+    /** Any thread. The closest first, at most [MOST]. Empty while their level is loading and when everything is complete. */
     fun of(player: Player): List<Step> {
         val session = LevelService.session(player)?.takeIf { it.ready } ?: return emptyList()
         val now = System.currentTimeMillis()
@@ -41,6 +41,14 @@ object NextSteps {
             if (now - at < KEEP_MILLIS) {
                 return steps
             }
+        }
+        if (!Bukkit.isPrimaryThread()) {
+            // conditions can only be checked on the main thread: answer with the last list and have a new one made
+            if (now - session.nextStepsAsked >= KEEP_MILLIS) {
+                session.nextStepsAsked = now
+                plugin.scheduler.global().run { of(player) }
+            }
+            return session.nextSteps?.second ?: emptyList()
         }
         val found = Tracks.values().mapNotNull { track ->
             val value = LevelService.trackValue(player, track)
@@ -62,8 +70,7 @@ object NextSteps {
         if (group == null || group.hidden || (track.hideBeforeTier1 && track.tierOf(value) == 0)) {
             return false
         }
-        return !track.hasConditions || !Bukkit.isPrimaryThread()
-                || track.conditions.areMet(player.toDispatcher(), EmptyProvidedHolder)
+        return !track.hasConditions || track.conditions.areMet(player.toDispatcher(), EmptyProvidedHolder)
     }
 
     fun line(step: Step): String = step.fill(plugin.configYml.getString("gui.next-steps.line"))

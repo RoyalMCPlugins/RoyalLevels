@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -237,6 +238,27 @@ class StoreTest {
         assertEquals(1, now.level());
     }
 
+    private void settleLoaded(List<Long> ids) throws Exception {
+        db.tx().inTransaction(tx -> {
+            store.settleChanges(tx, ids, ids);
+            return null;
+        });
+    }
+
+    @Test
+    void anOfflineResetStaysOnTheProfileTheyLastPlayed() throws Exception {
+        saveNamed(alice, "a1", "Alice", 9, 900);
+        saveNamed(alice, "a2", "Alice", 3, 300);
+        change("Alice", OfflineChange.Kind.RESET, 0);
+        assertEquals("a2", find("Alice").profileKey());
+        assertEquals(0, find("Alice").withWaiting(TABLE, true).level());
+        change("Alice", OfflineChange.Kind.RESET, 0);
+        change("Alice", OfflineChange.Kind.GIVE, 100);
+        assertEquals(Map.of(alice, Set.of("a2")), db.tx().inTransaction(tx -> store.waitingChanges(tx)));
+        saveNamed(alice, "a1", "Alice", 9, 950); // they came back on the other one
+        assertEquals("a1", find("Alice").profileKey());
+    }
+
     @Test
     void changesAreKeptUntilTheSavedDataHasThem() throws Exception {
         saveNamed(alice, "a1", "Alice", 1, 100);
@@ -251,10 +273,16 @@ class StoreTest {
         assertTrue(db.tx().inTransaction(tx -> store.waitingChanges(tx)).isEmpty());
         assertTrue(find("Alice").waiting().isEmpty());
         assertEquals(2, db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).size());
+        // they are in the saved data now, which may still be on its way to the disk
+        settleLoaded(ids);
+        assertEquals(2, db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).size());
         db.tx().inTransaction(tx -> {
-            store.settleChanges(tx, List.of(), ids);
-            return null;
+            try (Statement s = tx.connection().createStatement()) {
+                return s.executeUpdate("UPDATE " + db.t("changes") + " SET applied = applied - "
+                        + Store.KEEP_CARRIED_OUT_MILLIS);
+            }
         });
+        settleLoaded(ids);
         assertTrue(db.tx().inTransaction(tx -> store.changes(tx, alice, "a1", false)).isEmpty());
     }
 

@@ -140,11 +140,11 @@ public final class Database implements AutoCloseable {
                 s.executeUpdate("CREATE TABLE IF NOT EXISTS " + t("off_season") + " ("
                         + "player_uuid CHAR(36) NOT NULL, profile_key VARCHAR(64) NOT NULL, ledger VARCHAR(32) NOT NULL, "
                         + "xp DOUBLE NOT NULL, PRIMARY KEY (player_uuid, profile_key))");
-                // changes to offline players. applied: 0 = waiting, 1 = carried out, but maybe not yet saved by eco
+                // changes to offline players. applied: 0 = waiting, else when it was carried out. id only gives the order
                 s.executeUpdate("CREATE TABLE IF NOT EXISTS " + t("changes") + " ("
-                        + "id " + id + ", player_uuid CHAR(36) NOT NULL, profile_key VARCHAR(64) NOT NULL, "
-                        + "player_name VARCHAR(32) NOT NULL, kind VARCHAR(16) NOT NULL, amount DOUBLE NOT NULL, "
-                        + "applied INT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)");
+                        + "id " + id + ", token BIGINT NOT NULL, player_uuid CHAR(36) NOT NULL, "
+                        + "profile_key VARCHAR(64) NOT NULL, player_name VARCHAR(32) NOT NULL, "
+                        + "kind VARCHAR(16) NOT NULL, amount DOUBLE NOT NULL, applied BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL)");
             }
             return null;
         });

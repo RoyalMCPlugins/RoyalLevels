@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.IntPredicate;
 
 /**
@@ -25,6 +26,9 @@ import java.util.function.IntPredicate;
  * off the main thread on its own schedule.
  */
 public final class Store {
+
+    /** Longer than any sensible save-interval of eco. */
+    static final long KEEP_CARRIED_OUT_MILLIS = 15 * 60 * 1000L;
 
     private final Database db;
 
@@ -218,41 +222,31 @@ public final class Store {
 
     /** The level of the player with this name (any case), on the profile they last played; null if there is none. */
     public StoredLevel find(Tx tx, String name) throws SQLException {
-        return find(tx, "LOWER(player_name) = LOWER(?)", name);
+        // by name only to learn who it is: a profile not played since a name change still has the old name
+        StoredLevel named = newest(tx, "LOWER(player_name) = LOWER(?)", name);
+        return named == null ? null : find(tx, named.player());
     }
 
     public StoredLevel find(Tx tx, UUID player) throws SQLException {
-        return find(tx, "player_uuid = ?", player.toString());
+        StoredLevel found = newest(tx, "player_uuid = ?", player.toString());
+        return found == null ? null : new StoredLevel(found.player(), found.name(), found.profileKey(), found.level(),
+                found.totalXp(), changes(tx, player, found.profileKey(), true));
     }
 
-    private StoredLevel find(Tx tx, String where, String value) throws SQLException {
-        StoredLevel found = null;
-        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT player_uuid, player_name, profile_key, "
-                + "level, total_xp FROM " + t("profiles") + " WHERE " + where + " ORDER BY updated_at DESC LIMIT 1")) {
+    // a reset takes the profile's line away, and is what says that it is still the one they last played
+    private StoredLevel newest(Tx tx, String where, String value) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "SELECT player_uuid, player_name, profile_key, level, total_xp, updated_at AS seen_at FROM "
+                        + t("profiles") + " WHERE " + where
+                        + " UNION ALL SELECT player_uuid, player_name, profile_key, 0, 0, created_at FROM "
+                        + t("changes") + " WHERE kind = 'RESET' AND " + where + " ORDER BY seen_at DESC LIMIT 1")) {
             ps.setString(1, value);
+            ps.setString(2, value);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    found = new StoredLevel(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getString(3),
-                            rs.getInt(4), rs.getDouble(5), List.of());
-                }
+                return !rs.next() ? null : new StoredLevel(UUID.fromString(rs.getString(1)), rs.getString(2),
+                        rs.getString(3), rs.getInt(4), rs.getDouble(5), List.of());
             }
         }
-        if (found == null) {
-            // a reset takes the line away, but the player is still known by it
-            try (PreparedStatement ps = tx.connection().prepareStatement("SELECT player_uuid, player_name, profile_key "
-                    + "FROM " + t("changes") + " WHERE " + where + " ORDER BY id DESC LIMIT 1")) {
-                ps.setString(1, value);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (!rs.next()) {
-                        return null;
-                    }
-                    found = new StoredLevel(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getString(3), 0, 0,
-                            List.of());
-                }
-            }
-        }
-        return new StoredLevel(found.player(), found.name(), found.profileKey(), found.level(), found.totalXp(),
-                changes(tx, found.player(), found.profileKey(), true));
     }
 
     /**
@@ -266,14 +260,15 @@ public final class Store {
         }
         long now = now(tx);
         try (PreparedStatement ps = tx.connection().prepareStatement("INSERT INTO " + t("changes")
-                + " (player_uuid, profile_key, player_name, kind, amount, applied, created_at) "
-                + "VALUES (?, ?, ?, ?, ?, 0, ?)")) {
+                + " (player_uuid, profile_key, player_name, kind, amount, applied, created_at, token) "
+                + "VALUES (?, ?, ?, ?, ?, 0, ?, ?)")) {
             ps.setString(1, target.player().toString());
             ps.setString(2, target.profileKey());
             ps.setString(3, target.name());
             ps.setString(4, kind.name());
             ps.setDouble(5, amount);
             ps.setLong(6, now);
+            ps.setLong(7, ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE));
             ps.executeUpdate();
         }
     }
@@ -284,7 +279,7 @@ public final class Store {
      */
     public List<OfflineChange> changes(Tx tx, UUID player, String profileKey, boolean waitingOnly) throws SQLException {
         List<OfflineChange> out = new ArrayList<>();
-        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT id, kind, amount FROM " + t("changes")
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT token, kind, amount, created_at FROM " + t("changes")
                 + " WHERE player_uuid = ? AND profile_key = ?" + (waitingOnly ? " AND applied = 0" : "")
                 + " ORDER BY id")) {
             ps.setString(1, player.toString());
@@ -292,7 +287,7 @@ public final class Store {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(new OfflineChange(rs.getLong(1), OfflineChange.Kind.valueOf(rs.getString(2)),
-                            rs.getDouble(3)));
+                            rs.getDouble(3), rs.getLong(4)));
                 }
             }
         }
@@ -312,19 +307,25 @@ public final class Store {
         return out;
     }
 
-    /** Records which changes were carried out, and drops those the player's saved data is known to have. */
-    public void settleChanges(Tx tx, Collection<Long> carriedOut, Collection<Long> saved) throws SQLException {
-        for (long id : carriedOut) {
-            onChange(tx, "UPDATE " + t("changes") + " SET applied = 1 WHERE id = ?", id);
+    /**
+     * Records which changes were carried out ({@code done}), and drops those that also were in the player's data when
+     * it was last loaded ({@code loaded}). Only after a while: what eco loads may still be on its way to the disk.
+     */
+    public void settleChanges(Tx tx, Collection<Long> done, Collection<Long> loaded) throws SQLException {
+        long now = now(tx);
+        for (long id : done) {
+            onChange(tx, "UPDATE " + t("changes") + " SET applied = ? WHERE token = ? AND applied = 0", now, id);
         }
-        for (long id : saved) {
-            onChange(tx, "DELETE FROM " + t("changes") + " WHERE id = ?", id);
+        for (long id : loaded) {
+            onChange(tx, "DELETE FROM " + t("changes") + " WHERE applied > 0 AND applied <= ? AND token = ?",
+                    now - KEEP_CARRIED_OUT_MILLIS, id);
         }
     }
 
-    private static void onChange(Tx tx, String sql, long id) throws SQLException {
+    private static void onChange(Tx tx, String sql, long time, long id) throws SQLException {
         try (PreparedStatement ps = tx.connection().prepareStatement(sql)) {
-            ps.setLong(1, id);
+            ps.setLong(1, time);
+            ps.setLong(2, id);
             ps.executeUpdate();
         }
     }

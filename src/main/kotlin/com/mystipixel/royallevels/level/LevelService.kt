@@ -16,6 +16,7 @@ import com.mystipixel.royallevels.rewards.Rewards
 import com.mystipixel.royallevels.seasons.Seasons
 import com.mystipixel.royallevels.storage.OfflineChange
 import com.mystipixel.royallevels.storage.ProfileRow
+import com.mystipixel.royallevels.storage.Season
 import com.mystipixel.royallevels.storage.StoredLevel
 import com.mystipixel.royallevels.tracks.CountType
 import com.mystipixel.royallevels.tracks.Track
@@ -172,6 +173,7 @@ object LevelService : Listener {
             plugin.logger.severe("${player.name}'s saved level on profile $key could not be read; it is left as it " +
                     "is and not changed this session. /royallevels reset ${player.name} starts it over. " +
                     "Saved value: $raw")
+            checkReset(player, session)
             return
         }
         val ironman = ProfileHook.isIronman(player)
@@ -231,20 +233,44 @@ object LevelService : Listener {
 
     // ---- changes made while the player was offline ----
 
+    /** A reset repairs a saved value that cannot be read, also one made while the player was offline. */
+    private fun checkReset(player: Player, session: Session) {
+        val raw = session.unreadable ?: return
+        val key = ProfileHook.profileKey(player) ?: return
+        val store = plugin.store() ?: return
+        plugin.dbExecutor()?.submit("offline changes", Callable {
+            store.database().tx().inTransaction { tx -> store.changes(tx, player.uniqueId, key, true) }
+        })?.whenComplete { found: List<OfflineChange>?, _: Throwable? ->
+            if (found.isNullOrEmpty() || found.none { it.kind() == OfflineChange.Kind.RESET }) {
+                return@whenComplete
+            }
+            plugin.scheduler.global().run {
+                if (player.isOnline && sessions[player.uniqueId] === session && session.unreadable == raw
+                    && ProfileHook.profileKey(player) == key) {
+                    // it loads again after this, and then carries out what waits
+                    resetUnreadable(player, raw, keepChanges = true)
+                }
+            }
+        }
+    }
+
     /** Looks for changes staff made to this profile while the player was offline, and carries them out. */
     private fun checkChanges(player: Player, session: Session) {
         val key = session.profile ?: return
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("offline changes", Callable {
-            store.database().tx().inTransaction { tx -> store.changes(tx, player.uniqueId, key, false) }
-        })?.whenComplete { found: List<OfflineChange>?, _: Throwable? ->
-            if (found.isNullOrEmpty()) {
+            store.database().tx().inTransaction { tx ->
+                store.changes(tx, player.uniqueId, key, false) to store.activeSeason(tx)
+            }
+        })?.whenComplete { answer: Pair<List<OfflineChange>, Season?>?, _: Throwable? ->
+            val (found, season) = answer ?: return@whenComplete
+            if (found.isEmpty()) {
                 return@whenComplete
             }
             // dropped by a reload at worst: findChanges looks again
             plugin.scheduler.global().run {
                 if (player.isOnline && sessions[player.uniqueId] === session && session.ready && session.profile == key) {
-                    carryOut(player, session, key, found)
+                    carryOut(player, session, key, found, season)
                 }
             }
         }
@@ -262,9 +288,11 @@ object LevelService : Listener {
             plugin.scheduler.global().run {
                 for ((uuid, profiles) in waiting) {
                     val player = Bukkit.getPlayer(uuid) ?: continue
-                    val session = ready(player) ?: continue
-                    if (session.profile in profiles) {
+                    val session = sessions[uuid] ?: continue
+                    if (session.ready && session.profile in profiles) {
                         checkChanges(player, session)
+                    } else if (session.unreadable != null) {
+                        checkReset(player, session)
                     }
                 }
             }
@@ -275,7 +303,7 @@ object LevelService : Listener {
      * The id of every change is saved in the same value as what it changed, so it happens once: a change that a
      * crash took back is not in the value that is loaded next, and is carried out again.
      */
-    private fun carryOut(player: Player, session: Session, key: String, found: List<OfflineChange>) {
+    private fun carryOut(player: Player, session: Session, key: String, found: List<OfflineChange>, season: Season?) {
         val ids = found.map { it.id() }.toSet()
         val before = session.data ?: return
         before.changes(before.changes().filter { it in ids })
@@ -287,19 +315,13 @@ object LevelService : Listener {
             }
             data.addChange(change.id())
             when (change.kind()) {
-                OfflineChange.Kind.GIVE -> giveLevelXp(player, change.amount(), multiply = false)
+                // given before the season that runs now started: the same as for a player who was online then
+                OfflineChange.Kind.GIVE -> giveLevelXp(player, change.amount(), multiply = false,
+                    offSeason = season != null && change.createdAt() < season.startedAt())
                 OfflineChange.Kind.SET -> setLevel(player, change.amount().toInt())
                 OfflineChange.Kind.RESET -> {
                     // gone since the command, unless this session wrote it again before it got here
-                    plugin.store()?.let { store ->
-                        plugin.dbExecutor()?.submit("reset profile") {
-                            store.database().tx().inTransaction { tx ->
-                                store.deleteLine(tx, player.uniqueId, key)
-                                null
-                            }
-                            Boards.markChanged()
-                        }
-                    }
+                    deleteRow(player.uniqueId, key, keepChanges = true)
                     startOver(player, session)
                 }
             }
@@ -318,7 +340,8 @@ object LevelService : Listener {
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("offline changes") {
             store.database().tx().inTransaction { tx ->
-                store.settleChanges(tx, carriedOut, saved)
+                // those already in the saved data are done too, also when a crash kept that from being recorded
+                store.settleChanges(tx, carriedOut + saved, saved)
                 null
             }
         }
@@ -531,7 +554,8 @@ object LevelService : Listener {
     }
 
     /** Gives bonus level XP (give_level_xp, the API, /royallevels give). */
-    fun giveLevelXp(player: Player, amount: Double, multiply: Boolean = true): Boolean {
+    /** With [offSeason], the running season does not count it. */
+    fun giveLevelXp(player: Player, amount: Double, multiply: Boolean = true, offSeason: Boolean = false): Boolean {
         val session = ready(player) ?: return false
         val data = session.data ?: return false
         if (!amount.isFinite() || amount <= 0) {
@@ -556,7 +580,7 @@ object LevelService : Listener {
             return false
         }
         data.bonus(data.bonus() + gained)
-        commit(player, session, emptyList())
+        commit(player, session, emptyList(), offSeason = if (offSeason) gained else 0.0)
         return true
     }
 
@@ -615,7 +639,7 @@ object LevelService : Listener {
     }
 
     /** Starts a profile over whose saved value could not be read, then loads it as usual. */
-    private fun resetUnreadable(player: Player, raw: String): Boolean {
+    private fun resetUnreadable(player: Player, raw: String, keepChanges: Boolean = false): Boolean {
         val session = sessions[player.uniqueId] ?: return false
         val key = ProfileHook.profileKey(player) ?: return false
         if (player.profile.read(DATA_KEY) != raw) {
@@ -628,7 +652,7 @@ object LevelService : Listener {
         fresh.paid(LevelData.salvagePaid(raw))
         player.profile.write(DATA_KEY, fresh.encode())
         session.unreadable = null
-        deleteRow(player.uniqueId, key)
+        deleteRow(player.uniqueId, key, keepChanges = keepChanges)
         scheduleLoad(player, session, 1)
         return true
     }
@@ -636,15 +660,15 @@ object LevelService : Listener {
     /** Whether the player's saved level could not be read, which only a reset repairs. */
     fun isUnreadable(player: Player): Boolean = sessions[player.uniqueId]?.unreadable != null
 
-    /** With [results], the profile's places in ended seasons go too. */
-    private fun deleteRow(uuid: UUID, key: String?, results: Boolean = false) {
+    /** With [results], the profile's places in ended seasons go too; with [keepChanges], what waits for it stays. */
+    private fun deleteRow(uuid: UUID, key: String?, results: Boolean = false, keepChanges: Boolean = false) {
         val store = plugin.store() ?: return
         if (key == null) {
             return
         }
         plugin.dbExecutor()?.submit("reset profile") {
             store.database().tx().inTransaction { tx ->
-                store.deleteProfile(tx, uuid, key)
+                if (keepChanges) store.deleteLine(tx, uuid, key) else store.deleteProfile(tx, uuid, key)
                 if (results) {
                     store.deleteResults(tx, uuid, key)
                 }
