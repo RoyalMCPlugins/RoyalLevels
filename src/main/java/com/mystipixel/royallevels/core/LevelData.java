@@ -34,6 +34,7 @@ public final class LevelData {
     private Double total;
     private double offSeason;
     private String ledger = newLedger();
+    private boolean ledgerSaved;
     private final Set<Long> changes = new TreeSet<>();
 
     public static LevelData fresh() {
@@ -148,6 +149,11 @@ public final class LevelData {
         return ledger;
     }
 
+    /** Whether the value this was read from had a {@link #ledger}. */
+    public boolean isLedgerSaved() {
+        return ledgerSaved;
+    }
+
     private static String newLedger() {
         return Long.toHexString(ThreadLocalRandom.current().nextLong());
     }
@@ -259,6 +265,7 @@ public final class LevelData {
                         }
                         data.addOffSeason(Double.parseDouble(value.substring(0, at)));
                         data.ledger = value.substring(at + 1);
+                        data.ledgerSaved = true;
                     }
                     case "c" -> {
                         for (String id : value.split(",")) {

@@ -14,7 +14,7 @@ disabled-in-worlds: [ ]
 storage:
   # sqlite (one server) or mysql / mariadb (a network sharing one database).
   # Only the leaderboard, seasons and the record of paid level-up effects live here.
-  # Levels themselves are stored in eco's player data, so they follow RoyalSkyblock profiles.
+  # Levels themselves are stored in eco's player data, so with RoyalSkyblock every profile has its own.
   type: sqlite
   sqlite-file: levels.db
   table-prefix: rl
@@ -227,6 +227,8 @@ gui:
     line: "&8» &f%track% &7%tier%/%max_tier% &8(&e%percent%%&8) &a+%tier_xp% XP"
     # Shown instead of the lines when every track is complete
     none: "&aYou have completed every track!"
+    # Shown instead when there are no lines for another reason, such as tracks whose conditions are not met
+    none-now: "&7Nothing to work on right now."
 
   # The groups (from the groups folder) are placed by their own gui.position.
 

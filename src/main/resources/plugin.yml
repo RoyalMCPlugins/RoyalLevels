@@ -55,6 +55,8 @@ permissions:
       royallevels.command.season: true
       royallevels.command.inspect: true
       royallevels.command.generate: true
+      royallevels.command.skyblock-removed: true
+      royallevels.command.hand-back: true
       royallevels.command.reload: true
 
   royallevels.command.level:
@@ -95,6 +97,12 @@ permissions:
     default: op
   royallevels.command.generate:
     description: Allows the use of /royallevels generate.
+    default: op
+  royallevels.command.skyblock-removed:
+    description: Allows the use of /royallevels skyblock-removed.
+    default: op
+  royallevels.command.hand-back:
+    description: Allows the use of /royallevels hand-back.
     default: op
   royallevels.command.reload:
     description: Allows reloading RoyalLevels.

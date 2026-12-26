@@ -1,120 +1,93 @@
 package com.mystipixel.royallevels.hooks
 
+import com.mystipixel.royalcommon.profile.ProfileAnswer
+import com.mystipixel.royalcommon.profile.ProfileKey
+import com.mystipixel.royalcommon.profile.ProfileListener
+import com.mystipixel.royalcommon.profile.ProfileScope
+import com.mystipixel.royalcommon.profile.Skyblock
 import com.mystipixel.royallevels.level.LevelService
 import com.mystipixel.royallevels.plugin
-import com.willfp.eco.core.integrations.placeholder.PlaceholderManager
+import com.mystipixel.royallevels.storage.Store
 import org.bukkit.Bukkit
 import org.bukkit.entity.Player
-import org.bukkit.event.Event
-import org.bukkit.event.EventPriority
-import org.bukkit.event.Listener
-import org.bukkit.plugin.EventExecutor
-import java.lang.reflect.Method
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 /**
- * Which RoyalSkyblock profile a player is on. Reached by reflection only, so RoyalLevels runs with or
- * without RoyalSkyblock and with older versions of it.
+ * Which profile a player's level belongs to, as royal-common's [ProfileScope] answers it.
  *
- * - Without RoyalSkyblock every player has one profile, "default".
- * - With it, the profile id comes from `RoyalSkyblockApi.activeProfileId` (newer versions) or the
- *   `%royalskyblock_profile_id%` placeholder. No id means the profile is still loading, and nothing is
- *   read or written until there is one.
- * - The coop member removed event (newer versions) takes a former member's line for that coop off the boards.
- * - The profile switched and deleted events (newer versions) make a switch take effect at once; older
- *   versions are covered by a check every two seconds.
+ * - On a server without RoyalSkyblock every player has one level, under "default".
+ * - With it, every profile has its own. No key means that the profile is still loading, or that nobody can tell: this
+ *   server had RoyalSkyblock and it is gone, off or too old. Nothing is read or written until there is a key.
+ *
+ * The level itself is in eco's player data, which RoyalSkyblock keeps per profile and moves when it is added to a
+ * server. So the helper moves no rows here: a line in the database follows the level it is about (see Store).
  */
 object ProfileHook {
 
-    const val DEFAULT = "default"
+    const val DEFAULT = Store.NO_PROFILE
 
-    private var present = false
-    private var apiProfile: Method? = null
-    private var apiGamemode: Method? = null
-    var hasEvents = false
-        private set
+    @Volatile
+    private var scope: ProfileScope? = null
 
-    private object HookListener : Listener
-
-    fun init() {
-        present = Bukkit.getPluginManager().getPlugin("RoyalSkyblock") != null
-        if (!present) {
-            return
+    private object Changes : ProfileListener {
+        override fun loaded(key: ProfileKey, join: Boolean) {
+            Bukkit.getPlayer(key.player())?.let { LevelService.profileLoaded(it, key.scope()) }
         }
-        val api = runCatching { Class.forName("com.mystipixel.royalskyblock.api.RoyalSkyblockApi") }.getOrNull()
-        apiProfile = api?.let { runCatching { it.getMethod("activeProfileId", UUID::class.java) }.getOrNull() }
-        apiGamemode = api?.let { runCatching { it.getMethod("profileGamemode", UUID::class.java) }.getOrNull() }
 
-        val switched = listen("com.mystipixel.royalskyblock.api.ProfileSwitchEvent") { event ->
-            val player = event.javaClass.getMethod("getPlayer").invoke(event) as? Player
-            if (player != null) {
-                LevelService.profileChanged(player)
-            }
-        }
-        val deleted = listen("com.mystipixel.royalskyblock.api.ProfileDeleteEvent") { event ->
-            val id = event.javaClass.getMethod("getProfileId").invoke(event) as? UUID
-            if (id != null) {
-                LevelService.profileDeleted(id.toString())
-            }
-        }
+        override fun deleted(profile: UUID, owner: UUID, formerMembers: Set<UUID>) =
+            LevelService.profileDeleted(profile.toString())
+
         // a member who left, was kicked or voted out keeps no line for that coop on the boards
-        listen("com.mystipixel.royalskyblock.api.CoopMemberRemoveEvent") { event ->
-            val id = event.javaClass.getMethod("getProfileId").invoke(event) as? UUID
-            val member = event.javaClass.getMethod("getMember").invoke(event) as? UUID
-            if (id != null && member != null) {
-                LevelService.coopMemberRemoved(member, id.toString())
-            }
-        }
-        hasEvents = switched && deleted
-        plugin.logger.info("RoyalSkyblock found: levels are kept per profile" +
-                if (hasEvents) "." else " (profile switches are picked up within two seconds; update " +
-                        "RoyalSkyblock for instant switches and removal of deleted profiles from the leaderboard).")
+        override fun memberRemoved(profile: UUID, member: UUID, forfeits: Boolean) =
+            LevelService.coopMemberRemoved(member, profile.toString())
     }
 
-    private fun listen(className: String, handler: (Event) -> Unit): Boolean {
-        val type = runCatching { Class.forName(className) }.getOrNull() ?: return false
-        if (!Event::class.java.isAssignableFrom(type)) {
-            return false
+    /** [store] is null when the database is not open. */
+    fun init(store: Store?) {
+        val made = ProfileScope.builder(plugin)
+            .perPlayerWord(DEFAULT)
+            // when that can't be known, a plugins/RoyalSkyblock folder decides
+            .hasProfileData { store == null || runCatching { store.anyProfileRows() }.getOrDefault(true) }
+            .listener(Changes)
+            .build()
+        made.start()
+        scope = made
+        if (made.skyblock().state() == Skyblock.State.RUNNING) {
+            plugin.logger.info("RoyalSkyblock found: levels are kept per profile.")
         }
-        @Suppress("UNCHECKED_CAST")
-        Bukkit.getPluginManager().registerEvent(
-            type as Class<out Event>, HookListener, EventPriority.MONITOR,
-            EventExecutor { _, event ->
-                if (type.isInstance(event)) {
-                    try {
-                        handler(event)
-                    } catch (e: Exception) {
-                        plugin.logger.warning("Could not handle ${type.simpleName}: ${e.message}")
-                    }
-                }
-            }, plugin
-        )
-        return true
     }
 
-    val isPresent: Boolean
-        get() = present
-
-    /** The player's current profile key, or null while their profile is still loading. */
-    fun profileKey(player: Player): String? {
-        if (!present) {
-            return DEFAULT
-        }
-        apiProfile?.let { method ->
-            return runCatching { (method.invoke(null, player.uniqueId) as? UUID)?.toString() }.getOrNull()
-        }
-        val raw = PlaceholderManager.translatePlaceholders("%royalskyblock_profile_id%", player).trim()
-        return raw.takeIf { it.isNotEmpty() && !it.contains('%') }
+    fun stop() {
+        scope?.stop()
     }
+
+    /** Whether this server has no profiles. */
+    val isPerPlayer: Boolean
+        get() = scope?.isPerPlayer ?: false
+
+    private fun now(player: Player): ProfileAnswer? = scope?.now(player.uniqueId)
+
+    /** The player's current profile key, or null while there is none to use. */
+    fun profileKey(player: Player): String? = now(player)?.key()?.scope()
+
+    /** Whether there is no key and waiting does not help: staff have to act. */
+    fun isClosed(player: Player): Boolean = now(player)?.let { !it.ready() && !it.reason().passing() } ?: true
 
     /** Whether the player's current profile is an Ironman profile. */
-    fun isIronman(player: Player): Boolean {
-        if (!present) {
-            return false
-        }
-        val mode = apiGamemode?.let { method ->
-            runCatching { method.invoke(null, player.uniqueId) as? String }.getOrNull()
-        } ?: PlaceholderManager.translatePlaceholders("%royalskyblock_gamemode%", player)
-        return mode.trim().equals("ironman", ignoreCase = true)
+    fun isIronman(player: Player): Boolean = scope?.isIronman(player.uniqueId) ?: false
+
+    /** Whether something that belongs to none of the player's profiles may be given to them here. */
+    fun takesUnowned(player: Player): Boolean {
+        val scope = scope ?: return false
+        return scope.isPerPlayer || scope.skyblock().gamemode(player.uniqueId) != null && !isIronman(player)
     }
+
+    /** The keys of every profile the player owns or is a member of. Another thread. */
+    fun profilesOf(player: UUID): CompletableFuture<Set<String>> =
+        scope?.skyblock()?.profilesOf(player)?.thenApply { list -> list.map { it.id().toString() }.toSet() }
+            ?: CompletableFuture.completedFuture(emptySet())
+
+    /** Staff say RoyalSkyblock was removed for good. False when it is on the server. */
+    fun confirmRemoval(by: String): Boolean = scope?.confirmRemoval(by) ?: false
 }

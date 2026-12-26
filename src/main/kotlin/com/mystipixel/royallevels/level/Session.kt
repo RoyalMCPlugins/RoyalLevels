@@ -23,6 +23,9 @@ class Session(val uuid: UUID) {
 
     var profile: String? = null
     var ironman = false
+
+    /** The level as it was loaded, when a version without [LevelData.ledger] had saved it, else -1. */
+    var oldLevel = -1
     var data: LevelData? = null
 
     /** The per-player record of paid level-up effects (level-up-effects-per-player). */

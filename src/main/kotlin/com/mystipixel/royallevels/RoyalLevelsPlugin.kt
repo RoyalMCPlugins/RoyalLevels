@@ -81,22 +81,21 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
         Elements.register()
         RewardLayer.register()
 
-        // Profiles, placeholders and the API come first: they must work whatever happens to the database,
-        // or every profile would read as "default" and one profile's level could be saved over another's.
-        ProfileHook.init()
-        LevelPlaceholders.register()
-        RoyalLevelsApi.bind(LevelService.ApiBackend)
-
         try {
             val db = Database.openConfigured(dataFolder, logger)
             database = db
-            store = Store(db)
+            store = Store(db) { ProfileHook.isPerPlayer }
             executor = DbExecutor("RoyalLevels", MainThread.bukkit(this), logger)
         } catch (e: SQLException) {
             logger.severe("Could not open the database (${e.message}). Levels still work, but the leaderboard " +
                     "and seasons are off, and level-up effects are held back (not lost) while " +
                     "level-up-effects-per-player is on. Fix the database and restart to pay them.")
         }
+
+        // whatever happened to the database: until this has run nobody has a level
+        ProfileHook.init(store)
+        LevelPlaceholders.register()
+        RoyalLevelsApi.bind(LevelService.ApiBackend)
     }
 
     override fun handleReload() {
@@ -129,6 +128,7 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
         RoyalLevelsApi.bind(null)
         LevelService.shutdown()
         Seasons.shutdown()
+        ProfileHook.stop()
         executor?.let {
             val report = it.shutdown(Duration.ofSeconds(10))
             if (!report.drained()) {

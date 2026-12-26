@@ -18,6 +18,8 @@ public final class RoyalLevelsApi {
 
         double totalXp(UUID player);
 
+        UUID profile(UUID player);
+
         int trackTier(UUID player, String track);
 
         boolean giveLevelXp(UUID player, double amount);
@@ -46,6 +48,15 @@ public final class RoyalLevelsApi {
     public static double getTotalXp(UUID player) {
         Backend b = backend;
         return b == null || player == null ? -1 : b.totalXp(player);
+    }
+
+    /**
+     * The RoyalSkyblock profile that {@link #getLevel} is about, also inside this plugin's events. Null without
+     * RoyalSkyblock, and whenever {@link #getLevel} is -1.
+     */
+    public static UUID getProfile(UUID player) {
+        Backend b = backend;
+        return b == null || player == null ? null : b.profile(player);
     }
 
     /** The tier the player has reached on a track, or -1 when unknown. */

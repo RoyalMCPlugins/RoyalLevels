@@ -211,6 +211,11 @@ object Seasons {
         refreshKnown()
     }
 
+    /** Rewards of players online here may have become free to give. */
+    fun lookAgain() {
+        recheck = true
+    }
+
     private fun refreshKnown() {
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("list seasons") {
@@ -231,15 +236,17 @@ object Seasons {
     /** Looks for waiting rewards of everyone online. */
     private fun checkOnline() {
         for (player in Bukkit.getOnlinePlayers()) {
-            LevelService.session(player)?.profile?.let { check(player.uniqueId, it, tellWaiting = false) }
+            LevelService.session(player)?.profile?.let { check(player, it, tellWaiting = false) }
         }
     }
 
     /** Looks for rewards waiting for a player on the profile they are on. */
-    fun check(uuid: UUID, profile: String, tellWaiting: Boolean) {
+    fun check(player: Player, profile: String, tellWaiting: Boolean) {
         if (rewards.isEmpty()) {
             return
         }
+        val uuid = player.uniqueId
+        val takesUnowned = ProfileHook.takesUnowned(player)
         val store = plugin.store() ?: return
         plugin.dbExecutor()?.submit("season rewards") {
             if (claimed.containsKey(uuid)) {
@@ -247,15 +254,39 @@ object Seasons {
                 return@submit
             }
             val claim = store.database().tx().inTransaction { tx ->
-                store.claimRewards(tx, uuid, profile, ProfileHook.DEFAULT, payable)
+                store.claimRewards(tx, uuid, profile, takesUnowned, payable)
             }
             for (result in claim.now()) {
                 // marked as given from here on, so if the server crashes in the next second this line is the trace
                 plugin.logger.info("Season '${result.season()}': giving $uuid the reward for position " +
                         "${result.position()} on profile $profile.")
             }
-            if (claim.now().isNotEmpty() || (tellWaiting && claim.elsewhere().isNotEmpty())) {
-                claimed[uuid] = Claimed(profile, claim)
+            val tell = tellWaiting && !ProfileHook.isPerPlayer
+            if (claim.now().isNotEmpty() || (tell && claim.elsewhere().isNotEmpty())) {
+                claimed[uuid] = Claimed(profile, if (tell) claim else Store.Claim(claim.now(), emptyList()))
+            }
+            if (tell) {
+                freeFromLostProfiles(store, uuid, claim.elsewhere().map { it.profileKey() }.filterNot(Store::isUnowned).toSet())
+            }
+        }
+    }
+
+    /** A profile that went away while this server was not told, as in a crash, must not keep a reward for good. */
+    private fun freeFromLostProfiles(store: Store, uuid: UUID, keys: Set<String>) {
+        if (keys.isEmpty()) {
+            return
+        }
+        ProfileHook.profilesOf(uuid).thenAccept { owned ->
+            val lost = keys - owned
+            if (owned.isEmpty() || lost.isEmpty()) {
+                return@thenAccept
+            }
+            plugin.dbExecutor()?.submit("season rewards") {
+                store.database().tx().inTransaction { tx ->
+                    lost.forEach { store.freeRewards(tx, uuid, it) }
+                    null
+                }
+                recheck = true
             }
         }
     }
@@ -279,7 +310,8 @@ object Seasons {
                 give(player, result)
             }
             for (result in entry.claim.elsewhere()) {
-                player.sendMessage(message("season-reward-waiting", result))
+                player.sendMessage(message(if (Store.isUnowned(result.profileKey())) "season-reward-waiting-ironman"
+                    else "season-reward-waiting", result))
             }
         }
     }
