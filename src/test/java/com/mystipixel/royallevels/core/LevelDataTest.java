@@ -127,4 +127,18 @@ class LevelDataTest {
         assertEquals(0.0, LevelData.decode(old).offSeason());
         assertFalse(LevelData.decode(old).ledger().equals(LevelData.decode(old).ledger()));
     }
+
+    @Test
+    void anOldLevelIsRememberedUntilTheDatabaseKnowsIt() {
+        assertEquals(-1, LevelData.decode("").oldLevel());
+        assertEquals(-1, LevelData.decode(LevelData.fresh().encode()).oldLevel());
+        LevelData old = LevelData.decode("1;b=5.0;l=3;p=3;s=1;k=;t=");
+        assertEquals(3, old.oldLevel());
+        old.level(4);
+        LevelData again = LevelData.decode(old.encode());
+        assertEquals(3, again.oldLevel());
+        assertEquals(old.ledger(), again.ledger());
+        again.oldLevelNoted();
+        assertEquals(-1, LevelData.decode(again.encode()).oldLevel());
+    }
 }

@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
  * track would leak progress between profiles when a track file is removed. Track values whose file is
  * gone are kept, so putting the file back restores them.
  *
- * <p>Format: {@code 1;b=<bonus>;l=<level>;p=<paid>;s=<0|1>;n=<total>;f=<off-season XP>@<ledger>;c=<id>,<id>;k=<id>,<id>;t=<id>:<value>,<id>:<value>}.
+ * <p>Format: {@code 1;b=<bonus>;l=<level>;p=<paid>;s=<0|1>;n=<total>;f=<off-season XP>@<ledger>;o=<old level>;c=<id>,<id>;k=<id>,<id>;t=<id>:<value>,<id>:<value>}.
  */
 public final class LevelData {
 
@@ -34,6 +34,7 @@ public final class LevelData {
     private Double total;
     private double offSeason;
     private String ledger = newLedger();
+    private int oldLevel = -1;
     private final Set<Long> changes = new TreeSet<>();
 
     public static LevelData fresh() {
@@ -148,6 +149,19 @@ public final class LevelData {
         return ledger;
     }
 
+    /**
+     * The level this had when it was first read after an update from a version without a {@link #ledger}, or -1. It is
+     * saved too, until {@link #oldLevelNoted}, because it is the only way to tell which line in the database is its own.
+     */
+    public int oldLevel() {
+        return oldLevel;
+    }
+
+    /** The database has the ledger now. */
+    public void oldLevelNoted() {
+        oldLevel = -1;
+    }
+
     private static String newLedger() {
         return Long.toHexString(ThreadLocalRandom.current().nextLong());
     }
@@ -204,6 +218,9 @@ public final class LevelData {
             out.append(";n=").append(total);
         }
         out.append(";f=").append(offSeason).append('@').append(ledger);
+        if (oldLevel >= 0) {
+            out.append(";o=").append(oldLevel);
+        }
         if (!changes.isEmpty()) {
             out.append(";c=");
             boolean firstId = true;
@@ -238,6 +255,7 @@ public final class LevelData {
         if (!parts[0].equals("1")) {
             return null;
         }
+        boolean ledgerSaved = false;
         try {
             for (int i = 1; i < parts.length; i++) {
                 String part = parts[i];
@@ -259,12 +277,14 @@ public final class LevelData {
                         }
                         data.addOffSeason(Double.parseDouble(value.substring(0, at)));
                         data.ledger = value.substring(at + 1);
+                        ledgerSaved = true;
                     }
                     case "c" -> {
                         for (String id : value.split(",")) {
                             data.changes.add(Long.parseLong(id));
                         }
                     }
+                    case "o" -> data.oldLevel = Integer.parseInt(value);
                     case "s" -> data.seeded(value.equals("1"));
                     case "k" -> {
                         if (value.isEmpty()) {
@@ -300,6 +320,9 @@ public final class LevelData {
             }
         } catch (NumberFormatException e) {
             return null;
+        }
+        if (!ledgerSaved) {
+            data.oldLevel = data.level;
         }
         return data;
     }

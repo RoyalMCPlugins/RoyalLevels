@@ -8,11 +8,12 @@ import java.util.UUID;
  * @param offSeasonXp all the XP of the profile that no season may count (see LevelData.offSeason). What it grew by
  *                    since the last write moves the season starting point along.
  * @param ledger      names that count; under a new name it starts from 0 again
+ * @param oldLevel    the level it had when it came from a version without such a count, else -1
  */
 public record ProfileRow(UUID player, String profileKey, String name, boolean ironman, int level, double totalXp,
-                         double offSeasonXp, String ledger) {
+                         double offSeasonXp, String ledger, int oldLevel) {
 
     public ProfileRow(UUID player, String profileKey, String name, boolean ironman, int level, double totalXp) {
-        this(player, profileKey, name, ironman, level, totalXp, 0.0, "");
+        this(player, profileKey, name, ironman, level, totalXp, 0.0, "", -1);
     }
 }

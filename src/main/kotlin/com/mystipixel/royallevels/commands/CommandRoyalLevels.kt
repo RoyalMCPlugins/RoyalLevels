@@ -2,6 +2,7 @@ package com.mystipixel.royallevels.commands
 
 import com.mystipixel.royalcommon.config.Yaml
 import com.mystipixel.royallevels.generate.TrackGenerator
+import com.mystipixel.royallevels.hooks.ProfileHook
 import com.mystipixel.royallevels.level.LevelService
 import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.plugin
@@ -25,6 +26,7 @@ import org.bukkit.util.StringUtil
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.logging.Level
 
@@ -46,6 +48,8 @@ object CommandRoyalLevels : PluginCommand(
             .addSubcommand(SeasonCommand)
             .addSubcommand(Inspect)
             .addSubcommand(Generate)
+            .addSubcommand(SkyblockRemoved)
+            .addSubcommand(HandBack)
     }
 
     override fun onExecute(sender: CommandSender, args: List<String>) {
@@ -70,7 +74,8 @@ object CommandRoyalLevels : PluginCommand(
         if (LevelService.isLoaded(player)) {
             return player
         }
-        sender.sendMessage(message("not-loaded", "%player%" to player.name))
+        sender.sendMessage(message(if (ProfileHook.isClosed(player)) "profile-closed" else "not-loaded",
+            "%player%" to player.name))
         return null
     }
 
@@ -81,6 +86,7 @@ object CommandRoyalLevels : PluginCommand(
                 sender.sendMessage(message("reload-broken-config", "%problem%" to problem))
                 return
             }
+            LevelSettings.sayAgain()
             val time = plugin.reloadWithTime()
             sender.sendMessage(message("reloaded",
                 "%time%" to time.toNiceString(),
@@ -302,9 +308,24 @@ object CommandRoyalLevels : PluginCommand(
         private fun generator() = TrackGenerator(
             levels.dataFolder.parentFile,
             levels.dataFolder,
-            { if (it == TrackGenerator.GARDEN_PLUGIN) gardenPerProfile() else Bukkit.getPluginManager().isPluginEnabled(it) },
+            {
+                when (it) {
+                    TrackGenerator.GARDEN_PLUGIN -> gardenPerProfile()
+                    TrackGenerator.CONTESTS_PER_PROFILE -> contestsPerProfile()
+                    else -> Bukkit.getPluginManager().isPluginEnabled(it)
+                }
+            },
             { levels.configYml.get("generate.${it.id()}")?.toString() }
         )
+
+        /** RoyalContests keeps its records per profile since the version whose API can name the profile. */
+        private fun contestsPerProfile(): Boolean {
+            val contests = Bukkit.getPluginManager().getPlugin("RoyalContests") ?: return false
+            return runCatching {
+                Class.forName("com.mystipixel.royalcontests.api.RoyalContestsApi", false, contests.javaClass.classLoader)
+                    .getMethod("profile", UUID::class.java)
+            }.isSuccess
+        }
 
         /**
          * RoyalGarden is an extension of RoyalSkyblock. Before 2026.52 a player had one Garden for all profiles, so every
@@ -355,6 +376,64 @@ object CommandRoyalLevels : PluginCommand(
             } else {
                 emptyList()
             }
+    }
+
+    /** Staff say that RoyalSkyblock will not come back, so that levels open again without profiles. */
+    object SkyblockRemoved : Subcommand(plugin, "skyblock-removed", "royallevels.command.skyblock-removed", false) {
+        override fun onExecute(sender: CommandSender, args: List<String>) {
+            if (!args.getOrNull(0).equals("confirm", ignoreCase = true)) {
+                sender.sendMessage(message("skyblock-removed-explain"))
+                return
+            }
+            sender.sendMessage(message(try {
+                if (ProfileHook.confirmRemoval(sender.name)) "skyblock-removed-confirmed" else "skyblock-still-here"
+            } catch (e: IOException) {
+                levels.logger.log(Level.SEVERE, "Could not write that RoyalSkyblock was removed", e)
+                "storage-error"
+            }))
+        }
+
+        override fun tabComplete(sender: CommandSender, args: List<String>): List<String> =
+            if (args.size == 1) StringUtil.copyPartialMatches(args[0], listOf("confirm"), mutableListOf()) else emptyList()
+    }
+
+    /** After that: season rewards that waited on a player's profiles, and the level staff can set again. */
+    object HandBack : Subcommand(plugin, "hand-back", "royallevels.command.hand-back", false) {
+        override fun onExecute(sender: CommandSender, args: List<String>) {
+            if (!ProfileHook.isPerPlayer) {
+                sender.sendMessage(message("hand-back-not-now"))
+                return
+            }
+            val name = notifyNull(args.getOrNull(0), "invalid-player")
+            val player = Bukkit.getPlayerExact(name)?.uniqueId
+                ?: notifyNull(Bukkit.getOfflinePlayerIfCached(name)?.uniqueId, "invalid-player")
+            val store = levels.store()
+            val executor = levels.dbExecutor()
+            if (store == null || executor == null) {
+                sender.sendMessage(message("storage-error"))
+                return
+            }
+            answerLater(sender, executor.submit("hand back", Callable {
+                store.database().tx().inTransaction { tx -> store.handBack(tx, player) }
+            })) { found, error ->
+                if (found == null) {
+                    levels.logger.log(Level.WARNING, "Could not hand back what $name had on profiles", error)
+                    sender.sendMessage(message("storage-error"))
+                    return@answerLater
+                }
+                val best = found.best()
+                if (best == null && found.rewards() == 0) {
+                    sender.sendMessage(message("hand-back-nothing", "%player%" to name))
+                    return@answerLater
+                }
+                sender.sendMessage(message("handed-back", "%player%" to name, "%rewards%" to found.rewards().toString(),
+                    "%level%" to (best?.level() ?: 0).toString(), "%total_xp%" to (best?.totalXp() ?: 0.0).pretty()))
+                Seasons.lookAgain()
+            }
+        }
+
+        override fun tabComplete(sender: CommandSender, args: List<String>): List<String> =
+            if (args.size == 1) players(args[0]) else emptyList()
     }
 
     /** /royallevels season start <name> | end | info | list. Runs on the database thread, answers on the main thread. */

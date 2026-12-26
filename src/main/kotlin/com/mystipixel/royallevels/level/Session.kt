@@ -11,6 +11,10 @@ class PendingRow {
     /** The last write failed (set on the database thread). */
     @Volatile
     var retry = false
+
+    /** It has been written at least once (set on the database thread). */
+    @Volatile
+    var written = false
 }
 
 /**

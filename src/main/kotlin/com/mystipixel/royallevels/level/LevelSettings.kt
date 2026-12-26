@@ -54,6 +54,14 @@ object LevelSettings {
 
     fun isLoaded() = current != null
 
+    /** The tracks the console already named as standing still for want of a plugin. */
+    private var saidWaiting: List<String> = emptyList()
+
+    /** The next reload names them again. */
+    fun sayAgain() {
+        saidWaiting = emptyList()
+    }
+
     /** Re-reads config.yml. If it has no usable curve (a broken file reads as empty), the last good settings stay. */
     fun reload() {
         val config = plugin.configYml
@@ -135,10 +143,12 @@ object LevelSettings {
 
         val trackXp = Tracks.values().sumOf { it.ladder.totalXp() }
         val waiting = Tracks.values().filter { it.missingPlugins.isNotEmpty() }.sortedBy { it.id }
-        if (waiting.isNotEmpty()) {
+        // eco loads the config twice at a start
+        if (waiting.isNotEmpty() && waiting.map { it.id } != saidWaiting) {
             plugin.logger.info("These tracks do not move because a plugin they read is not installed: " +
                     waiting.joinToString(", ") { "${it.id} (${it.missingPlugins.joinToString(", ")})" })
         }
+        saidWaiting = waiting.map { it.id }
         plugin.logger.info("Loaded ${Tracks.values().size} tracks worth ${trackXp.toNiceString()} level XP " +
                 "(level ${table.progress(trackXp).level()} when everything is done).")
     }

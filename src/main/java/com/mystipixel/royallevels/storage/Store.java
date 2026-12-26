@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
 
 /**
@@ -27,13 +28,23 @@ import java.util.function.IntPredicate;
  */
 public final class Store {
 
+    /** The profile key of everything that belongs to a player and not to one of their profiles. */
+    public static final String NO_PROFILE = "default";
+
     /** Longer than any sensible save-interval of eco. */
     static final long KEEP_CARRIED_OUT_MILLIS = 15 * 60 * 1000L;
 
     private final Database db;
+    private final BooleanSupplier perPlayer;
 
     public Store(Database db) {
+        this(db, () -> false);
+    }
+
+    /** @param perPlayer whether this server has no profiles, so that lines of profiles are not anyone's level here */
+    public Store(Database db, BooleanSupplier perPlayer) {
         this.db = db;
+        this.perPlayer = perPlayer;
     }
 
     public Database database() {
@@ -64,6 +75,7 @@ public final class Store {
     public void saveProfile(Tx tx, ProfileRow row) throws SQLException {
         Connection c = tx.connection();
         long now = now(tx);
+        followLevel(tx, row);
         try (PreparedStatement ps = c.prepareStatement(tx.dialect() == Dialect.MYSQL
                 ? "INSERT INTO " + t("profiles") + " (player_uuid, profile_key, player_name, ironman, level, total_xp, "
                 + "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE player_name = VALUES(player_name), "
@@ -109,9 +121,133 @@ public final class Store {
     }
 
     /**
+     * When RoyalSkyblock is added to a server, it moves a player's saved level to one of their profiles, at once or
+     * when staff ask it to. The ledger in the level tells that this is the one the line without a profile was about, so
+     * that line, its season progress and what waits for it go along. The same the other way round.
+     */
+    private void followLevel(Tx tx, ProfileRow row) throws SQLException {
+        String known = ledger(tx, row.player(), row.profileKey());
+        if (row.ledger().isEmpty() || row.ledger().equals(known)) {
+            return;
+        }
+        String from = null;
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT profile_key FROM " + t("off_season")
+                + " WHERE player_uuid = ? AND ledger = ? AND profile_key <> ?")) {
+            ps.setString(1, row.player().toString());
+            ps.setString(2, row.ledger());
+            ps.setString(3, row.profileKey());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    if (NO_PROFILE.equals(rs.getString(1)) != NO_PROFILE.equals(row.profileKey())) {
+                        from = rs.getString(1);
+                    }
+                }
+            }
+        }
+        if (from == null && isOldLevel(tx, row, known)) {
+            from = NO_PROFILE;
+        }
+        if (from != null) {
+            moveLine(tx, row.player(), from, row.profileKey(), row.ironman());
+        }
+    }
+
+    private String ledger(Tx tx, UUID player, String profileKey) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT ledger FROM " + t("off_season")
+                + " WHERE player_uuid = ? AND profile_key = ?")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, profileKey);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    // A level saved before there were ledgers. When the profile has a line, that one is about another level only if it has
+    // a ledger and is lower: after a crash the saved level can be older than its own line, but not higher.
+    private boolean isOldLevel(Tx tx, ProfileRow row, String known) throws SQLException {
+        if (row.oldLevel() < 0 || NO_PROFILE.equals(row.profileKey())
+                || ledger(tx, row.player(), NO_PROFILE) != null) {
+            return false;
+        }
+        if (hasReset(tx, row.player(), row.profileKey())) {
+            return false; // that took the profile's own line away
+        }
+        boolean same = hasReset(tx, row.player(), NO_PROFILE);
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT profile_key, level FROM " + t("profiles")
+                + " WHERE player_uuid = ?")) {
+            ps.setString(1, row.player().toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    if (rs.getString(1).equals(row.profileKey()) && (known == null || rs.getInt(2) >= row.oldLevel())) {
+                        return false;
+                    }
+                    same |= NO_PROFILE.equals(rs.getString(1)) && rs.getInt(2) == row.oldLevel();
+                }
+            }
+        }
+        return same;
+    }
+
+    private boolean hasReset(Tx tx, UUID player, String profileKey) throws SQLException {
+        return changes(tx, player, profileKey, false).stream()
+                .anyMatch(change -> change.kind() == OfflineChange.Kind.RESET);
+    }
+
+    private void moveLine(Tx tx, UUID player, String from, String to, boolean ironman) throws SQLException {
+        // the level that was on the target is gone, and its season progress with it; places in ended seasons stay
+        delete(tx, "season_base", player, to);
+        delete(tx, "off_season", player, to);
+        // a reset or a set level that waits there was about that level too, and so was all that came before it
+        try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + t("changes")
+                + " WHERE player_uuid = ? AND profile_key = ? AND applied > 0")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, to);
+            ps.executeUpdate();
+        }
+        List<OfflineChange> waiting = changes(tx, player, to, true);
+        while (waiting.stream().anyMatch(change -> change.kind() != OfflineChange.Kind.GIVE)) {
+            try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + t("changes") + " WHERE token = ?")) {
+                ps.setLong(1, waiting.removeFirst().id());
+                ps.executeUpdate();
+            }
+        }
+        delete(tx, "profiles", player, from); // the caller writes the new one
+        List<String> tables = new ArrayList<>(List.of("season_base", "off_season", "changes"));
+        if (!ironman) {
+            // otherwise a reward goes on waiting for a profile that may have it
+            tables.add("season_results");
+        }
+        for (String table : tables) {
+            try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t(table)
+                    + " SET profile_key = ? WHERE player_uuid = ? AND profile_key = ?")) {
+                ps.setString(1, to);
+                ps.setString(2, player.toString());
+                ps.setString(3, from);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    /** Whether anything here belongs to a profile. */
+    public boolean anyProfileRows() throws SQLException {
+        return db.tx().inTransaction(tx -> {
+            try (PreparedStatement ps = tx.connection().prepareStatement("SELECT 1 FROM " + t("profiles")
+                    + " WHERE profile_key <> ? LIMIT 1")) {
+                ps.setString(1, NO_PROFILE);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next();
+                }
+            }
+        });
+    }
+
+    /**
      * Takes in a profile's off-season XP and returns what is new since the last write. Because the profile keeps the
      * whole count and this keeps how much of it was taken in, a write that was lost to a crash is made up for by
-     * the next one, also when a season has started in between.
+     * the next one, also when a season has started in between. A new ledger means that a crash took the saved level back
+     * to before its first count, so everything known here is counted again in the new one. Unless an older version saved the level meanwhile: that
+     * lost the count and kept the XP.
      */
     private double takeOffSeason(Tx tx, ProfileRow row) throws SQLException {
         double known = 0;
@@ -123,7 +259,7 @@ public final class Store {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     stored = true;
-                    if (rs.getString(1).equals(row.ledger())) {
+                    if (rs.getString(1).equals(row.ledger()) || row.oldLevel() < 0) {
                         known = rs.getDouble(2);
                     }
                 }
@@ -143,7 +279,7 @@ public final class Store {
 
     /**
      * Removes a deleted profile from the boards. The final standings of ended seasons stay, and a season reward
-     * still waiting on that profile can be given on any other.
+     * still waiting on that profile no longer belongs to one (see {@link #claimRewards}).
      */
     public int deleteProfile(Tx tx, String profileKey) throws SQLException {
         try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t("season_results")
@@ -200,11 +336,37 @@ public final class Store {
         delete(tx, "profiles", player, profileKey);
         delete(tx, "changes", player, profileKey);
         // they cannot get back to that profile for a reward they already earned with it
+        freeRewards(tx, player, profileKey);
+    }
+
+    /** A profile the player no longer has: what they won with it does not belong to one any more. */
+    public void freeRewards(Tx tx, UUID player, String profileKey) throws SQLException {
         try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t("season_results")
                 + " SET profile_key = '' WHERE player_uuid = ? AND profile_key = ?")) {
             ps.setString(1, player.toString());
             ps.setString(2, profileKey);
             ps.executeUpdate();
+        }
+    }
+
+    /**
+     * What a player had on profiles, for a server that no longer has any.
+     *
+     * @param best    the highest line on a profile, or null
+     * @param rewards how many season rewards waited on one; they can be given now
+     */
+    public record HandedBack(StoredLevel best, int rewards) {
+    }
+
+    public HandedBack handBack(Tx tx, UUID player) throws SQLException {
+        Seen best = seen(tx, "SELECT updated_at, player_uuid, player_name, profile_key, level, total_xp FROM "
+                + t("profiles") + " WHERE player_uuid = ? AND profile_key <> '" + NO_PROFILE
+                + "' ORDER BY level DESC, total_xp DESC LIMIT 1", player.toString());
+        try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + t("season_results")
+                + " SET profile_key = '' WHERE player_uuid = ? AND reward_state = 1 AND profile_key NOT IN ('', ?)")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, NO_PROFILE);
+            return new HandedBack(best == null ? null : best.level(), ps.executeUpdate());
         }
     }
 
@@ -228,7 +390,12 @@ public final class Store {
     }
 
     public StoredLevel find(Tx tx, UUID player) throws SQLException {
-        StoredLevel found = newest(tx, "player_uuid = ?", player.toString());
+        // a line without a profile is from before RoyalSkyblock, and only counts until they have one with a profile
+        StoredLevel found = perPlayer.getAsBoolean() ? null
+                : newest(tx, "player_uuid = ? AND profile_key <> '" + NO_PROFILE + "'", player.toString());
+        if (found == null) {
+            found = newest(tx, "player_uuid = ? AND profile_key = '" + NO_PROFILE + "'", player.toString());
+        }
         return found == null ? null : new StoredLevel(found.player(), found.name(), found.profileKey(), found.level(),
                 found.totalXp(), changes(tx, player, found.profileKey(), true));
     }
@@ -265,7 +432,18 @@ public final class Store {
      */
     public void addChange(Tx tx, StoredLevel target, OfflineChange.Kind kind, double amount) throws SQLException {
         if (kind == OfflineChange.Kind.RESET) {
+            String ledger = NO_PROFILE.equals(target.profileKey()) ? ledger(tx, target.player(), NO_PROFILE) : null;
             deleteProfile(tx, target.player(), target.profileKey());
+            if (ledger != null) {
+                // RoyalSkyblock may be added before they are back, and the reset has to find the level then
+                try (PreparedStatement ps = tx.connection().prepareStatement("INSERT INTO " + t("off_season")
+                        + " (player_uuid, profile_key, ledger, xp) VALUES (?, ?, ?, 0)")) {
+                    ps.setString(1, target.player().toString());
+                    ps.setString(2, NO_PROFILE);
+                    ps.setString(3, ledger);
+                    ps.executeUpdate();
+                }
+            }
             deleteResults(tx, target.player(), target.profileKey());
         }
         long now = now(tx);
@@ -534,11 +712,12 @@ public final class Store {
 
     /**
      * Marks the season rewards a player can get on this profile as given and returns them. A reward belongs to the
-     * profile that earned it, so nothing earned on one profile is paid out on another.
+     * profile that earned it, so nothing earned on one profile is paid out on another. One that belongs to no profile,
+     * because it is from before RoyalSkyblock or its profile is gone, needs {@code takesUnowned}.
      *
      * @param payable whether a position has a reward that can be given right now; others keep waiting
      */
-    public Claim claimRewards(Tx tx, UUID player, String profileKey, String anyProfile, IntPredicate payable)
+    public Claim claimRewards(Tx tx, UUID player, String profileKey, boolean takesUnowned, IntPredicate payable)
             throws SQLException {
         List<SeasonResult> waiting = new ArrayList<>();
         try (PreparedStatement ps = tx.connection().prepareStatement(
@@ -559,13 +738,18 @@ public final class Store {
                 continue;
             }
             String key = result.profileKey();
-            if (!key.isEmpty() && !key.equals(anyProfile) && !key.equals(profileKey)) {
+            if (!key.equals(profileKey) && !(takesUnowned && isUnowned(key))) {
                 claim.elsewhere().add(result);
             } else if (setRewardState(tx, player, result.seasonId(), 1, 2)) {
                 claim.now().add(result);
             }
         }
         return claim;
+    }
+
+    /** Whether a season result belongs to none of the player's profiles. */
+    public static boolean isUnowned(String profileKey) {
+        return profileKey.isEmpty() || profileKey.equals(NO_PROFILE);
     }
 
     /** Puts back a claimed reward that could not be given. */
@@ -611,10 +795,16 @@ public final class Store {
 
     // ---- boards (own connection, any thread) ----
 
-    /** Each player's best profile by total XP. With {@code ironmanOnly}, only Ironman profiles count. */
+    /**
+     * Each player's best profile by total XP. With {@code ironmanOnly}, only Ironman profiles count. A line without a
+     * profile counts until the player has one with a profile; on a server without profiles only those lines count.
+     */
     public Map<UUID, Double> bestTotals(boolean ironmanOnly) throws SQLException {
-        return read("SELECT player_uuid, MAX(total_xp) FROM " + t("profiles")
-                + (ironmanOnly ? " WHERE ironman = 1" : "") + " GROUP BY player_uuid", -1);
+        String counts = perPlayer.getAsBoolean() ? "p.profile_key = '" + NO_PROFILE + "'"
+                : "(p.profile_key <> '" + NO_PROFILE + "' OR NOT EXISTS (SELECT 1 FROM " + t("profiles")
+                + " o WHERE o.player_uuid = p.player_uuid AND o.profile_key <> '" + NO_PROFILE + "'))";
+        return read("SELECT p.player_uuid, MAX(p.total_xp) FROM " + t("profiles") + " p WHERE " + counts
+                + (ironmanOnly ? " AND p.ironman = 1" : "") + " GROUP BY p.player_uuid", -1);
     }
 
     /** Each player's best season gain on one profile; for an ended season, the gain when it ended. */
