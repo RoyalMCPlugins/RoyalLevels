@@ -41,6 +41,9 @@ object ProfileHook {
         // a member who left, was kicked or voted out keeps no line for that coop on the boards
         override fun memberRemoved(profile: UUID, member: UUID, forfeits: Boolean) =
             LevelService.coopMemberRemoved(member, profile.toString())
+
+        override fun memberJoined(profile: UUID, member: UUID) =
+            LevelService.coopMemberJoined(member, profile.toString())
     }
 
     /** [store] is null when the database is not open. */

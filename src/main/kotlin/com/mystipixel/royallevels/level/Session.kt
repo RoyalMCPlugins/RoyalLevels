@@ -11,6 +11,10 @@ class PendingRow {
     /** The last write failed (set on the database thread). */
     @Volatile
     var retry = false
+
+    /** It has been written at least once (set on the database thread). */
+    @Volatile
+    var written = false
 }
 
 /**
@@ -23,9 +27,6 @@ class Session(val uuid: UUID) {
 
     var profile: String? = null
     var ironman = false
-
-    /** The level as it was loaded, when a version without [LevelData.ledger] had saved it, else -1. */
-    var oldLevel = -1
     var data: LevelData? = null
 
     /** The per-player record of paid level-up effects (level-up-effects-per-player). */

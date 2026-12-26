@@ -89,8 +89,9 @@ removed from it no longer ranks with its profile.
 **While RoyalSkyblock is switched off, missing or too old on a server that used it, levels are closed.** Nobody can tell
 then which profile a player is on. Nothing is lost, and the console says what is wrong.
 
-**Adding RoyalSkyblock to a running server.** RoyalSkyblock moves what eco stores for a player, their level included, to
-their first profile (`profiles.take-over-eco-data` in its config; its README says when it does that by itself). The
+**Adding RoyalSkyblock to a running server.** The RoyalSkyblock version after 2026.52.3 moves what eco stores for a player, their level included, to
+their first profile (`profiles.take-over-eco-data` in its config; on a database that several servers share it only does so when that is `true`).
+With an older one everyone starts at zero, so update it first. The
 player's place on the leaderboard, their progress in the running season and changes that staff made while they were offline
 go along. A level that was not moved can be moved later with RoyalSkyblock's `/is admin ecodata <player>`, and the rest
 follows by itself then. Until a player is back, the leaderboard shows the level they had.
@@ -98,7 +99,7 @@ follows by itself then. Until a player is back, the leaderboard shows the level 
 **Removing RoyalSkyblock for good.** Levels stay closed until you confirm it with `/royallevels skyblock-removed confirm`
 and restart. This counts for all Royal plugins of the server. Without RoyalSkyblock the levels on profiles can't be
 reached, so everyone starts with what eco stores for the player. `/royallevels hand-back <player>` shows the best level they had on a
-profile, for `/royallevels set`, and lets them have season rewards that waited on one.
+profile, for `/royallevels set`, and lets them have season rewards that waited on one. When a season was running, use it again after that has ended.
 
 Only `level-up-effects` run once per player. `tier-up-effects`, `completion-effects` and the `level_up_overall`
 and `tier_up_track` triggers run on every profile, so don't give tradeable items or coins there: a new profile

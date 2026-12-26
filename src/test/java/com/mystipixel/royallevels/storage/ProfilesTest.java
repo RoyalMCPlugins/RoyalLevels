@@ -189,6 +189,68 @@ class ProfilesTest {
         }));
     }
 
+    private void forgetLedgers() throws Exception {
+        tx(tx -> {
+            try (var s = tx.connection().createStatement()) {
+                s.executeUpdate("DELETE FROM " + db.t("off_season"));
+            }
+        });
+    }
+
+    private void saveOld(String profile, int level, double xp, String ledger, int oldLevel) throws Exception {
+        tx(tx -> store.saveProfile(tx, new ProfileRow(alice, profile, "Name", false, level, xp, 0, ledger, oldLevel)));
+    }
+
+    @Test
+    void aLevelFromAnOldVersionTakesAProfileOverToo() throws Exception {
+        save(alice, NONE, 5, 500, "x");
+        forgetLedgers();
+        perPlayer = false;
+        saveOld(first, 0, 10, "new", -1);
+        tx(tx -> store.startSeason(tx, "one"));
+        saveOld(first, 5, 500, "a", 5);
+        assertEquals(0.0, gain(alice));
+        saveOld(first, 5, 540, "a", 5);
+        assertEquals(40.0, gain(alice));
+    }
+
+    @Test
+    void anOldLevelThatWasOnTheProfileAllAlongStaysWhatItIs() throws Exception {
+        save(alice, NONE, 3, 300, "x");
+        save(alice, first, 3, 330, "y");
+        forgetLedgers();
+        perPlayer = false;
+        tx(tx -> store.startSeason(tx, "one"));
+        saveOld(first, 3, 350, "a", 3);
+        assertEquals(20.0, gain(alice));
+        // a crash took the saved value back, so it has a new ledger
+        saveOld(first, 3, 350, "b", 3);
+        assertEquals(20.0, gain(alice));
+    }
+
+    @Test
+    void anOldLevelOfZeroBringsItsWaitingChangesAlong() throws Exception {
+        save(alice, NONE, 0, 40, "x");
+        forgetLedgers();
+        tx(tx -> store.addChange(tx, find(tx, alice), OfflineChange.Kind.GIVE, 50));
+        perPlayer = false;
+        saveOld(first, 0, 40, "a", 0);
+        assertEquals(1, find(alice).waiting().size());
+        assertEquals(first, find(alice).profileKey());
+    }
+
+    @Test
+    void whatWaitedForTheReplacedLevelDoesNotHitTheNewOne() throws Exception {
+        save(alice, NONE, 5, 500, "a");
+        perPlayer = false;
+        save(alice, first, 1, 100, "new");
+        for (OfflineChange.Kind kind : List.of(OfflineChange.Kind.GIVE, OfflineChange.Kind.RESET, OfflineChange.Kind.GIVE)) {
+            tx(tx -> store.addChange(tx, find(tx, alice), kind, 7));
+        }
+        save(alice, first, 5, 500, "a");
+        assertEquals(List.of(OfflineChange.Kind.GIVE), find(alice).waiting().stream().map(OfflineChange::kind).toList());
+    }
+
     @Test
     void aResetMadeBeforeFindsTheLevelAfterwards() throws Exception {
         save(alice, NONE, 5, 500, "a");

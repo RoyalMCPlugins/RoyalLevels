@@ -144,7 +144,7 @@ public final class Store {
                 }
             }
         }
-        if (from == null && known == null && isOldLevel(tx, row)) {
+        if (from == null && isOldLevel(tx, row, known)) {
             from = NO_PROFILE;
         }
         if (from != null) {
@@ -163,9 +163,10 @@ public final class Store {
         }
     }
 
-    // a level saved before there were ledgers, on a profile that never had a line
-    private boolean isOldLevel(Tx tx, ProfileRow row) throws SQLException {
-        if (row.oldLevel() < 1 || NO_PROFILE.equals(row.profileKey())
+    // A level saved before there were ledgers. When the profile has a line, that one is about another level if it has a
+    // ledger and another number.
+    private boolean isOldLevel(Tx tx, ProfileRow row, String known) throws SQLException {
+        if (row.oldLevel() < 0 || NO_PROFILE.equals(row.profileKey())
                 || ledger(tx, row.player(), NO_PROFILE) != null) {
             return false;
         }
@@ -176,7 +177,7 @@ public final class Store {
             ps.setString(1, row.player().toString());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    if (rs.getString(1).equals(row.profileKey())) {
+                    if (rs.getString(1).equals(row.profileKey()) && (known == null || rs.getInt(2) == row.oldLevel())) {
                         return false;
                     }
                     same |= NO_PROFILE.equals(rs.getString(1)) && rs.getInt(2) == row.oldLevel();
@@ -190,6 +191,14 @@ public final class Store {
         // the level that was on the target is gone, and its season progress with it; places in ended seasons stay
         delete(tx, "season_base", player, to);
         delete(tx, "off_season", player, to);
+        // a reset or a set level that waits there was about that level too, and so was all that came before it
+        List<OfflineChange> waiting = changes(tx, player, to, true);
+        while (waiting.stream().anyMatch(change -> change.kind() != OfflineChange.Kind.GIVE)) {
+            try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + t("changes") + " WHERE token = ?")) {
+                ps.setLong(1, waiting.removeFirst().id());
+                ps.executeUpdate();
+            }
+        }
         delete(tx, "profiles", player, from); // the caller writes the new one
         List<String> tables = new ArrayList<>(List.of("season_base", "off_season", "changes"));
         if (!ironman) {

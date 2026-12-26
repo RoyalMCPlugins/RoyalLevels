@@ -56,7 +56,6 @@ import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.function.Function
 
 /**
@@ -132,7 +131,7 @@ object LevelService : Listener {
 
     /** A RoyalSkyblock profile was deleted: its line leaves the leaderboards with it. */
     fun profileDeleted(profileKey: String) {
-        untilDone("delete profile") { store, tx -> store.deleteProfile(tx, profileKey) }
+        untilDone("delete profile $profileKey") { store, tx -> store.deleteProfile(tx, profileKey) }
     }
 
     /**
@@ -141,11 +140,18 @@ object LevelService : Listener {
      */
     fun coopMemberRemoved(member: UUID, profileKey: String) {
         sessions[member]?.takeIf { it.profile == profileKey }?.coopLeft = true
-        untilDone("coop member removed") { store, tx -> store.hideProfile(tx, member, profileKey) }
+        untilDone(removal(member, profileKey)) { store, tx -> store.hideProfile(tx, member, profileKey) }
     }
 
+    /** They were invited back: a removal the database has not heard of yet must not come after that. */
+    fun coopMemberJoined(member: UUID, profileKey: String) {
+        undone.remove(removal(member, profileKey))
+    }
+
+    private fun removal(member: UUID, profileKey: String) = "coop member $member removed from $profileKey"
+
     // RoyalSkyblock says these things once, so while the database is away they wait for the next leaderboard tick
-    private val undone = ConcurrentLinkedQueue<() -> Unit>()
+    private val undone = ConcurrentHashMap<String, () -> Unit>()
 
     private fun untilDone(label: String, work: (Store, Tx) -> Unit) {
         val store = plugin.store() ?: return
@@ -158,13 +164,13 @@ object LevelService : Listener {
             true
         })?.whenComplete { _: Boolean?, error: Throwable? ->
             if (error != null) {
-                undone += { untilDone(label, work) }
+                undone[label] = { untilDone(label, work) }
             }
         }
     }
 
     private fun retryUndone() {
-        repeat(undone.size) { undone.poll()?.invoke() }
+        undone.keys.forEach { undone.remove(it)?.invoke() }
     }
 
     private fun scheduleLoad(player: Player, session: Session, delay: Long) {
@@ -238,7 +244,6 @@ object LevelService : Listener {
         session.profile = key
         session.coopLeft = false
         session.ironman = ironman
-        session.oldLevel = if (data.isLedgerSaved) -1 else data.level()
         session.data = data
         session.savedChanges = data.changes().toSet()
         session.pendingRow = PendingRow()
@@ -666,7 +671,6 @@ object LevelService : Listener {
         fresh.paid(old.paid()) // what already ran never runs twice
         fresh.changes(old.changes())
         session.data = fresh
-        session.oldLevel = -1
         session.totalXp = 0.0
         session.nextSteps = null
         session.pendingRow = PendingRow()
@@ -795,6 +799,9 @@ object LevelService : Listener {
         }
 
         data.total(newTotal)
+        if (session.pendingRow.written) {
+            data.oldLevelNoted()
+        }
         val encoded = data.encode()
         if (encoded != session.lastEncoded || newTotal != session.totalXp) {
             player.profile.write(DATA_KEY, encoded)
@@ -1250,10 +1257,11 @@ object LevelService : Listener {
         val store = plugin.store() ?: return
         val data = session.data!!
         val row = ProfileRow(player.uniqueId, session.profile!!, player.name, session.ironman,
-            data.level(), session.totalXp, data.offSeason(), data.ledger(), session.oldLevel)
+            data.level(), session.totalXp, data.offSeason(), data.ledger(), data.oldLevel())
         plugin.dbExecutor()?.submit("save profile", Callable {
             store.database().tx().inTransaction { tx -> store.saveProfile(tx, row) }
             Boards.markChanged()
+            pending.written = true
             true
         })?.whenComplete { _: Boolean?, error: Throwable? ->
             if (error != null) {
