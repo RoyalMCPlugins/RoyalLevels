@@ -252,6 +252,48 @@ class ProfilesTest {
     }
 
     @Test
+    void whatWasCarriedOutOnTheReplacedLevelIsNotRepeatedOnTheNewOne() throws Exception {
+        save(alice, NONE, 5, 500, "a");
+        perPlayer = false;
+        save(alice, first, 1, 100, "new");
+        tx(tx -> store.addChange(tx, find(tx, alice), OfflineChange.Kind.RESET, 0));
+        tx(tx -> store.settleChanges(tx, store.changes(tx, alice, first, true).stream().map(OfflineChange::id).toList(),
+                List.of(), List.of()));
+        save(alice, first, 5, 500, "a");
+        assertTrue(db.tx().inTransaction(tx -> store.changes(tx, alice, first, false)).isEmpty());
+    }
+
+    @Test
+    void aResetOnAProfileIsNotMistakenForAMovedLevel() throws Exception {
+        save(alice, NONE, 5, 500, "x");
+        save(alice, first, 5, 510, "y");
+        forgetLedgers();
+        perPlayer = false;
+        tx(tx -> store.addChange(tx, new StoredLevel(alice, "Name", first, 5, 510, List.of()), OfflineChange.Kind.RESET, 0));
+        saveOld(first, 5, 510, "a", 5);
+        assertEquals(1, db.tx().inTransaction(tx -> store.changes(tx, alice, first, true)).size());
+    }
+
+    @Test
+    void aCrashDoesNotChangeTheSeasonGain() throws Exception {
+        perPlayer = false;
+        save(alice, NONE, 5, 500, "x");
+        save(alice, first, 5, 540, "y");
+        forgetLedgers();
+        tx(tx -> store.startSeason(tx, "one"));
+        saveOld(first, 6, 600, "a", 5);
+        saveOld(first, 6, 600, "b", 5);
+        assertEquals(60.0, gain(alice));
+
+        // first seen during the season with 300 XP from before, then again because the saved level was lost
+        for (String ledger : List.of("c", "d")) {
+            tx(tx -> store.saveProfile(tx, new ProfileRow(bob, second, "Name", false, 3, 300, 300, ledger, -1)));
+        }
+        tx(tx -> store.saveProfile(tx, new ProfileRow(bob, second, "Name", false, 4, 400, 300, "d", -1)));
+        assertEquals(100.0, gain(bob));
+    }
+
+    @Test
     void aResetMadeBeforeFindsTheLevelAfterwards() throws Exception {
         save(alice, NONE, 5, 500, "a");
         tx(tx -> store.addChange(tx, find(tx, alice), OfflineChange.Kind.RESET, 0));

@@ -145,32 +145,51 @@ object LevelService : Listener {
 
     /** They were invited back: a removal the database has not heard of yet must not come after that. */
     fun coopMemberJoined(member: UUID, profileKey: String) {
-        undone.remove(removal(member, profileKey))
+        owed.remove(removal(member, profileKey))
     }
 
     private fun removal(member: UUID, profileKey: String) = "coop member $member removed from $profileKey"
 
+    private class Owed(val label: String, val work: (Store, Tx) -> Unit) {
+        @Volatile
+        var failed = false
+    }
+
     // RoyalSkyblock says these things once, so while the database is away they wait for the next leaderboard tick
-    private val undone = ConcurrentHashMap<String, () -> Unit>()
+    private val owed = ConcurrentHashMap<String, Owed>()
 
     private fun untilDone(label: String, work: (Store, Tx) -> Unit) {
+        if (plugin.store() == null) {
+            return
+        }
+        val job = Owed(label, work)
+        owed[label] = job
+        run(job)
+    }
+
+    private fun run(job: Owed) {
         val store = plugin.store() ?: return
-        plugin.dbExecutor()?.submit(label, Callable {
+        job.failed = false
+        plugin.dbExecutor()?.submit(job.label, Callable {
             store.database().tx().inTransaction { tx ->
-                work(store, tx)
+                if (owed[job.label] === job) { // else it no longer applies
+                    job.work(store, tx)
+                }
                 null
             }
             Boards.markChanged()
             true
         })?.whenComplete { _: Boolean?, error: Throwable? ->
-            if (error != null) {
-                undone[label] = { untilDone(label, work) }
+            if (error == null) {
+                owed.remove(job.label, job)
+            } else {
+                job.failed = true
             }
         }
     }
 
-    private fun retryUndone() {
-        undone.keys.forEach { undone.remove(it)?.invoke() }
+    private fun retryOwed() {
+        owed.values.filter { it.failed }.forEach(::run)
     }
 
     private fun scheduleLoad(player: Player, session: Session, delay: Long) {
@@ -1219,7 +1238,7 @@ object LevelService : Listener {
                 flushPaid(player, session)
                 retryPaid(player, session)
             }
-            retryUndone()
+            retryOwed()
             findChanges()
             Seasons.keepUp()
             // queued behind the writes, so the boards re-read once they are in

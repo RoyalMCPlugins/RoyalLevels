@@ -179,7 +179,10 @@ class StoreTest {
         save(alice, 200, 70);
         assertEquals(30.0, store.seasonGains(season.id()).get(alice));
         // a value saved by an older version has lost the count: a new one begins at 0
-        save(alice, 205, 0, "two");
+        db.tx().inTransaction(tx -> {
+            store.saveProfile(tx, new ProfileRow(alice, "main", "p", false, 0, 205, 0, "two", 0));
+            return null;
+        });
         assertEquals(35.0, store.seasonGains(season.id()).get(alice));
         save(alice, 215, 10, "two");
         assertEquals(35.0, store.seasonGains(season.id()).get(alice));

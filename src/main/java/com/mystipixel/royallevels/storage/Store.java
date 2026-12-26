@@ -163,21 +163,23 @@ public final class Store {
         }
     }
 
-    // A level saved before there were ledgers. When the profile has a line, that one is about another level if it has a
-    // ledger and another number.
+    // A level saved before there were ledgers. When the profile has a line, that one is about another level only if it has
+    // a ledger and is lower: after a crash the saved level can be older than its own line, but not higher.
     private boolean isOldLevel(Tx tx, ProfileRow row, String known) throws SQLException {
         if (row.oldLevel() < 0 || NO_PROFILE.equals(row.profileKey())
                 || ledger(tx, row.player(), NO_PROFILE) != null) {
             return false;
         }
-        boolean same = changes(tx, row.player(), NO_PROFILE, true).stream()
-                .anyMatch(change -> change.kind() == OfflineChange.Kind.RESET);
+        if (hasReset(tx, row.player(), row.profileKey())) {
+            return false; // that took the profile's own line away
+        }
+        boolean same = hasReset(tx, row.player(), NO_PROFILE);
         try (PreparedStatement ps = tx.connection().prepareStatement("SELECT profile_key, level FROM " + t("profiles")
                 + " WHERE player_uuid = ?")) {
             ps.setString(1, row.player().toString());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    if (rs.getString(1).equals(row.profileKey()) && (known == null || rs.getInt(2) == row.oldLevel())) {
+                    if (rs.getString(1).equals(row.profileKey()) && (known == null || rs.getInt(2) >= row.oldLevel())) {
                         return false;
                     }
                     same |= NO_PROFILE.equals(rs.getString(1)) && rs.getInt(2) == row.oldLevel();
@@ -187,11 +189,22 @@ public final class Store {
         return same;
     }
 
+    private boolean hasReset(Tx tx, UUID player, String profileKey) throws SQLException {
+        return changes(tx, player, profileKey, false).stream()
+                .anyMatch(change -> change.kind() == OfflineChange.Kind.RESET);
+    }
+
     private void moveLine(Tx tx, UUID player, String from, String to, boolean ironman) throws SQLException {
         // the level that was on the target is gone, and its season progress with it; places in ended seasons stay
         delete(tx, "season_base", player, to);
         delete(tx, "off_season", player, to);
         // a reset or a set level that waits there was about that level too, and so was all that came before it
+        try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + t("changes")
+                + " WHERE player_uuid = ? AND profile_key = ? AND applied > 0")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, to);
+            ps.executeUpdate();
+        }
         List<OfflineChange> waiting = changes(tx, player, to, true);
         while (waiting.stream().anyMatch(change -> change.kind() != OfflineChange.Kind.GIVE)) {
             try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + t("changes") + " WHERE token = ?")) {
@@ -232,7 +245,9 @@ public final class Store {
     /**
      * Takes in a profile's off-season XP and returns what is new since the last write. Because the profile keeps the
      * whole count and this keeps how much of it was taken in, a write that was lost to a crash is made up for by
-     * the next one, also when a season has started in between.
+     * the next one, also when a season has started in between. A new ledger means that a crash took the saved level back
+     * to before its first count, so everything known here is counted again in the new one. Unless an older version saved the level meanwhile: that
+     * lost the count and kept the XP.
      */
     private double takeOffSeason(Tx tx, ProfileRow row) throws SQLException {
         double known = 0;
@@ -244,7 +259,7 @@ public final class Store {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     stored = true;
-                    if (rs.getString(1).equals(row.ledger())) {
+                    if (rs.getString(1).equals(row.ledger()) || row.oldLevel() < 0) {
                         known = rs.getDouble(2);
                     }
                 }
