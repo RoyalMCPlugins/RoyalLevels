@@ -97,7 +97,8 @@ go along. A level that was not moved can be moved later with RoyalSkyblock's `/i
 follows by itself then. Until a player is back, the leaderboard shows the level they had.
 
 **Removing RoyalSkyblock for good.** Levels stay closed until you confirm it with `/royallevels skyblock-removed confirm`
-and restart. This counts for all Royal plugins of the server. Without RoyalSkyblock the levels on profiles can't be
+and restart. This counts for all Royal plugins of the server. **Only confirm when no server on that database runs
+RoyalSkyblock any more.** Without RoyalSkyblock the levels on profiles can't be
 reached, so everyone starts with what eco stores for the player. `/royallevels hand-back <player>` shows the best level they had on a
 profile, for `/royallevels set`, and lets them have season rewards that waited on one. When a season was running, use it again after that has ended.
 
