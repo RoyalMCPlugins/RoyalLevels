@@ -20,7 +20,6 @@ repositories {
     exclusiveContent {
         forRepositories(
             maven("https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven"),
-            maven("https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev"),
         )
         filter { includeGroup("com.github.joogiebear") }
     }
@@ -31,7 +30,7 @@ dependencies {
     compileOnly("com.willfp:eco:$ecoVersion")
 
     // Shared storage and startup helpers. Shaded and relocated below.
-    implementation("com.github.joogiebear:royal-common:2026.52.0-dev.10")
+    implementation("com.github.joogiebear:royal-common:2026.52.2")
 
     compileOnly("org.jetbrains:annotations:26.0.2")
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.3.0")
@@ -45,7 +44,7 @@ dependencies {
 
     // RoyalSkyblock is reached by reflection only.
 
-    testImplementation("com.github.joogiebear:royal-common:2026.52.0-dev.10:tests")
+    testImplementation("com.github.joogiebear:royal-common:2026.52.2:tests")
     testImplementation("io.papermc.paper:paper-api:26.2.build.123-stable")
     testImplementation("org.xerial:sqlite-jdbc:3.53.4.0")
     testImplementation("com.zaxxer:HikariCP:7.1.0")
