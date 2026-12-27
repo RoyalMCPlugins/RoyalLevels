@@ -51,8 +51,8 @@ RoyalContests and RoyalGarden (Garden level, visitors served and the milestones 
 - Nothing counts until `/royallevels reload`, so you can look the files over and change them first. After that
   everyone gets the XP for what they already have, and levels do not go back down.
 - EcoMinions has no placeholder for a minion's tier, so those tracks count from the moment they are loaded.
-- RoyalContests and RoyalBank count per player, so on a server with RoyalSkyblock they are left out: every new
-  profile would be paid for the past.
+- RoyalBank, and versions of RoyalContests that count per player, are left out on a server with RoyalSkyblock: every
+  new profile would be paid for the past.
 - RoyalGarden needs version 2026.52 or newer, where every profile has its own Garden, and PlaceholderAPI. If you turn
   Garden levels off in its `levels.yml` later, delete `garden_level.yml` first: without levels, everyone counts as
   being at the highest one.
@@ -80,12 +80,26 @@ player who has joined since RoyalLevels was installed.
 
 ## RoyalSkyblock profiles
 
-With RoyalSkyblock installed, every profile has its own level, stored in eco player data, which RoyalSkyblock
-already keeps per profile. Level-up effects run once per player across all profiles when
-`level-up-effects-per-player: true`, so a second profile cannot farm the same coins. RoyalSkyblock 2026.51 or
-newer makes profile switches take effect at once and removes deleted profiles from the leaderboard; older
-versions are checked every two seconds. A member who leaves a coop or is removed from it no longer ranks with its
-profile (needs the RoyalSkyblock version after 2026.52.0).
+There is nothing to set up. Without RoyalSkyblock every player has one level, and nothing in this part applies. With
+RoyalSkyblock 2026.52.2 or newer, every profile has its own level, stored in eco player data, which RoyalSkyblock keeps
+per profile. Level-up effects run once per player across all profiles when `level-up-effects-per-player: true`, so a
+second profile cannot farm the same coins. Deleted profiles leave the leaderboard, and a member who leaves a coop or is
+removed from it no longer ranks with its profile.
+
+**While RoyalSkyblock is switched off, missing or too old on a server that used it, levels are closed.** Nobody can tell
+then which profile a player is on. Nothing is lost, and the console says what is wrong.
+
+**Adding RoyalSkyblock to a running server.** The RoyalSkyblock version after 2026.52.3 moves what eco stores for a player, their level included, to
+their first profile (`profiles.take-over-eco-data` in its config; on a database that several servers share it only does so when that is `true`).
+With an older one everyone starts at zero, so update it first. The
+player's place on the leaderboard, their progress in the running season and changes that staff made while they were offline
+go along. A level that was not moved can be moved later with RoyalSkyblock's `/is admin ecodata <player>`, and the rest
+follows by itself then. Until a player is back, the leaderboard shows the level they had.
+
+**Removing RoyalSkyblock for good.** Levels stay closed until you confirm it with `/royallevels skyblock-removed confirm`
+and restart. This counts for all Royal plugins of the server. Without RoyalSkyblock the levels on profiles can't be
+reached, so everyone starts with what eco stores for the player. `/royallevels hand-back <player>` shows the best level they had on a
+profile, for `/royallevels set`, and lets them have season rewards that waited on one. When a season was running, use it again after that has ended.
 
 Only `level-up-effects` run once per player. `tier-up-effects`, `completion-effects` and the `level_up_overall`
 and `tier_up_track` triggers run on every profile, so don't give tradeable items or coins there: a new profile
@@ -104,8 +118,8 @@ selects SQLite (default) or MySQL. When a season ends its standings are final an
 shows them, even after a profile is deleted. Only `/royallevels reset` takes a player out of them. Boards update every `leaderboard.update-interval` seconds (10 by default).
 
 `season-rewards` in `config.yml` lists effects for the final positions. A player gets the reward once, on the
-profile they placed with: at once if they are on it, otherwise when they next are. If that profile is gone, any
-profile will do. A season that ended while the list was empty pays nothing later.
+profile they placed with: at once if they are on it, otherwise when they next are. If that profile is gone, or
+the season is from before RoyalSkyblock, any of their profiles that isn't Ironman will do. A season that ended while the list was empty pays nothing later.
 
 `seasons` in `config.yml` starts and ends seasons on set dates, in the server's time zone. Each one starts once, so
 a season you end by hand after its start date stays ended, and one that starts while another runs ends that one first.
@@ -132,6 +146,8 @@ reachable pays them.
 | `/royallevels season start <name>\|end\|info\|list` | `royallevels.command.season` | seasons |
 | `/royallevels inspect <player> [track]` | `royallevels.command.inspect` | why a track does not move |
 | `/royallevels generate [source\|all]` | `royallevels.command.generate` | write tracks for the other plugins |
+| `/royallevels skyblock-removed [confirm]` | `royallevels.command.skyblock-removed` | RoyalSkyblock was removed for good (see [RoyalSkyblock profiles](#royalskyblock-profiles)) |
+| `/royallevels hand-back <player>` | `royallevels.command.hand-back` | after that, what a player had on profiles |
 | `/royallevels reload` | `royallevels.command.reload` | reload |
 
 ## libreforge
@@ -154,7 +170,7 @@ reachable pays them.
 ## API
 
 `com.mystipixel.royallevels.api.RoyalLevelsApi` (static, JDK types only, so it can be called by reflection):
-`getLevel`, `getTotalXp`, `getTrackTier`, `giveLevelXp`, and for offline players too `getStoredLevel` and
+`getLevel`, `getTotalXp`, `getProfile` (the RoyalSkyblock profile they are about), `getTrackTier`, `giveLevelXp`, and for offline players too `getStoredLevel` and
 `getStoredTotalXp`, which answer with a `CompletableFuture`. Events: `PlayerLevelXpGainEvent` (cancellable),
 `PlayerLevelUpEvent`, `PlayerTrackTierUpEvent`.
 

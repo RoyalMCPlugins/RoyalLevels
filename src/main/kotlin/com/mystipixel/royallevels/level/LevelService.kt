@@ -1,5 +1,6 @@
 package com.mystipixel.royallevels.level
 
+import com.mystipixel.royalcommon.storage.Tx
 import com.mystipixel.royallevels.api.RoyalLevelsApi
 import com.mystipixel.royallevels.api.event.PlayerLevelUpEvent
 import com.mystipixel.royallevels.api.event.PlayerLevelXpGainEvent
@@ -17,6 +18,7 @@ import com.mystipixel.royallevels.seasons.Seasons
 import com.mystipixel.royallevels.storage.OfflineChange
 import com.mystipixel.royallevels.storage.ProfileRow
 import com.mystipixel.royallevels.storage.Season
+import com.mystipixel.royallevels.storage.Store
 import com.mystipixel.royallevels.storage.StoredLevel
 import com.mystipixel.royallevels.tracks.CountType
 import com.mystipixel.royallevels.tracks.Track
@@ -104,6 +106,14 @@ object LevelService : Listener {
         flushPaid(event.player, session)
     }
 
+    /** RoyalSkyblock says a profile can be used, after a join or a switch. */
+    fun profileLoaded(player: Player, key: String) {
+        val session = sessions[player.uniqueId] ?: return
+        if (!session.ready || session.profile != key) {
+            profileChanged(player)
+        }
+    }
+
     /** RoyalSkyblock moved the player to another profile: forget everything and load the new one. */
     fun profileChanged(player: Player) {
         val session = sessions[player.uniqueId] ?: return
@@ -121,11 +131,7 @@ object LevelService : Listener {
 
     /** A RoyalSkyblock profile was deleted: its line leaves the leaderboards with it. */
     fun profileDeleted(profileKey: String) {
-        val store = plugin.store() ?: return
-        plugin.dbExecutor()?.submit("delete profile") {
-            store.database().tx().inTransaction { tx -> store.deleteProfile(tx, profileKey) }
-            Boards.markChanged()
-        }
+        untilDone("delete profile $profileKey") { store, tx -> store.deleteProfile(tx, profileKey) }
     }
 
     /**
@@ -134,11 +140,56 @@ object LevelService : Listener {
      */
     fun coopMemberRemoved(member: UUID, profileKey: String) {
         sessions[member]?.takeIf { it.profile == profileKey }?.coopLeft = true
-        val store = plugin.store() ?: return
-        plugin.dbExecutor()?.submit("coop member removed") {
-            store.database().tx().inTransaction { tx -> store.hideProfile(tx, member, profileKey) }
-            Boards.markChanged()
+        untilDone(removal(member, profileKey)) { store, tx -> store.hideProfile(tx, member, profileKey) }
+    }
+
+    /** They were invited back: a removal the database has not heard of yet must not come after that. */
+    fun coopMemberJoined(member: UUID, profileKey: String) {
+        owed.remove(removal(member, profileKey))
+    }
+
+    private fun removal(member: UUID, profileKey: String) = "coop member $member removed from $profileKey"
+
+    private class Owed(val label: String, val work: (Store, Tx) -> Unit) {
+        @Volatile
+        var failed = false
+    }
+
+    // RoyalSkyblock says these things once, so while the database is away they wait for the next leaderboard tick
+    private val owed = ConcurrentHashMap<String, Owed>()
+
+    private fun untilDone(label: String, work: (Store, Tx) -> Unit) {
+        if (plugin.store() == null) {
+            return
         }
+        val job = Owed(label, work)
+        owed[label] = job
+        run(job)
+    }
+
+    private fun run(job: Owed) {
+        val store = plugin.store() ?: return
+        job.failed = false
+        plugin.dbExecutor()?.submit(job.label, Callable {
+            store.database().tx().inTransaction { tx ->
+                if (owed[job.label] === job) { // else it no longer applies
+                    job.work(store, tx)
+                }
+                null
+            }
+            Boards.markChanged()
+            true
+        })?.whenComplete { _: Boolean?, error: Throwable? ->
+            if (error == null) {
+                owed.remove(job.label, job)
+            } else {
+                job.failed = true
+            }
+        }
+    }
+
+    private fun retryOwed() {
+        owed.values.filter { it.failed }.forEach(::run)
     }
 
     private fun scheduleLoad(player: Player, session: Session, delay: Long) {
@@ -157,8 +208,10 @@ object LevelService : Listener {
         }
         val key = ProfileHook.profileKey(player)
         if (key == null) {
-            // RoyalSkyblock has not loaded their profile yet
-            if (++session.loadAttempts <= MAX_LOAD_ATTEMPTS) {
+            if (ProfileHook.isClosed(player)) {
+                // the console says why; it goes on by itself if RoyalSkyblock comes back
+                plugin.scheduler.global().runLater(100) { load(player, session, token) }
+            } else if (++session.loadAttempts <= MAX_LOAD_ATTEMPTS) {
                 plugin.scheduler.global().runLater(20) { load(player, session, token) }
             } else {
                 plugin.logger.warning("${player.name} still has no RoyalSkyblock profile after a minute; " +
@@ -226,7 +279,9 @@ object LevelService : Listener {
         session.rowDirty = true
         readAll(player, session)
         if (session.profile == key) {
-            Seasons.check(player.uniqueId, key, tellWaiting = true)
+            // first of all, because a line from before RoyalSkyblock brings along what waits for it
+            flushRow(player, session)
+            Seasons.check(player, key, tellWaiting = true)
             checkChanges(player, session)
         }
     }
@@ -763,6 +818,9 @@ object LevelService : Listener {
         }
 
         data.total(newTotal)
+        if (session.pendingRow.written) {
+            data.oldLevelNoted()
+        }
         val encoded = data.encode()
         if (encoded != session.lastEncoded || newTotal != session.totalXp) {
             player.profile.write(DATA_KEY, encoded)
@@ -1083,6 +1141,11 @@ object LevelService : Listener {
             return ready(online)?.totalXp ?: -1.0
         }
 
+        override fun profile(player: UUID): UUID? {
+            val online = Bukkit.getPlayer(player) ?: return null
+            return ready(online)?.profile?.takeIf { it != ProfileHook.DEFAULT }?.let(UUID::fromString)
+        }
+
         override fun trackTier(player: UUID, track: String): Int {
             val online = Bukkit.getPlayer(player) ?: return -1
             val session = ready(online) ?: return -1
@@ -1175,6 +1238,7 @@ object LevelService : Listener {
                 flushPaid(player, session)
                 retryPaid(player, session)
             }
+            retryOwed()
             findChanges()
             Seasons.keepUp()
             // queued behind the writes, so the boards re-read once they are in
@@ -1212,10 +1276,11 @@ object LevelService : Listener {
         val store = plugin.store() ?: return
         val data = session.data!!
         val row = ProfileRow(player.uniqueId, session.profile!!, player.name, session.ironman,
-            data.level(), session.totalXp, data.offSeason(), data.ledger())
+            data.level(), session.totalXp, data.offSeason(), data.ledger(), data.oldLevel())
         plugin.dbExecutor()?.submit("save profile", Callable {
             store.database().tx().inTransaction { tx -> store.saveProfile(tx, row) }
             Boards.markChanged()
+            pending.written = true
             true
         })?.whenComplete { _: Boolean?, error: Throwable? ->
             if (error != null) {

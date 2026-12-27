@@ -214,7 +214,8 @@ object Menus {
             val lore = config.getStrings("lore").flatMap { line ->
                 when {
                     !line.contains("%tracks%") -> listOf(line)
-                    steps.isEmpty() -> listOf(line.replace("%tracks%", config.getString("none")))
+                    steps.isEmpty() -> listOf(line.replace("%tracks%", if (NextSteps.everythingDone(player)) config.getString("none")
+                        else config.getStringOrNull("none-now") ?: "&7Nothing to work on right now."))
                     else -> steps.map { line.replace("%tracks%", NextSteps.line(it)) }
                 }
             }

@@ -154,7 +154,7 @@ class StoreTest {
 
     private void save(UUID player, double xp, double offSeason, String ledger) throws Exception {
         db.tx().inTransaction(tx -> {
-            store.saveProfile(tx, new ProfileRow(player, "main", "p", false, 0, xp, offSeason, ledger));
+            store.saveProfile(tx, new ProfileRow(player, "main", "p", false, 0, xp, offSeason, ledger, -1));
             return null;
         });
     }
@@ -179,7 +179,10 @@ class StoreTest {
         save(alice, 200, 70);
         assertEquals(30.0, store.seasonGains(season.id()).get(alice));
         // a value saved by an older version has lost the count: a new one begins at 0
-        save(alice, 205, 0, "two");
+        db.tx().inTransaction(tx -> {
+            store.saveProfile(tx, new ProfileRow(alice, "main", "p", false, 0, 205, 0, "two", 0));
+            return null;
+        });
         assertEquals(35.0, store.seasonGains(season.id()).get(alice));
         save(alice, 215, 10, "two");
         assertEquals(35.0, store.seasonGains(season.id()).get(alice));
@@ -343,7 +346,7 @@ class StoreTest {
     }
 
     private Store.Claim claim(UUID player, String profile) throws Exception {
-        return db.tx().inTransaction(tx -> store.claimRewards(tx, player, profile, "default", position -> true));
+        return db.tx().inTransaction(tx -> store.claimRewards(tx, player, profile, true, position -> true));
     }
 
     @Test
@@ -387,7 +390,7 @@ class StoreTest {
         start("one");
         save(alice, "a", false, 10);
         end();
-        assertTrue(db.tx().inTransaction(tx -> store.claimRewards(tx, alice, "a", "default", p -> false)).now().isEmpty());
+        assertTrue(db.tx().inTransaction(tx -> store.claimRewards(tx, alice, "a", true, p -> false)).now().isEmpty());
         assertEquals(1, claim(alice, "a").now().size());
     }
 

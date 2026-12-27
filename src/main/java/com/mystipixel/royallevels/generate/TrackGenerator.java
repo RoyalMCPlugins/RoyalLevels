@@ -67,6 +67,9 @@ public final class TrackGenerator {
     /** The name {@code installed} is asked for: RoyalGarden is not a plugin but an extension of RoyalSkyblock. */
     public static final String GARDEN_PLUGIN = "RoyalGarden";
 
+    /** What {@code installed} is asked for to learn whether RoyalContests counts per RoyalSkyblock profile. */
+    public static final String CONTESTS_PER_PROFILE = "RoyalContests per profile";
+
     /**
      * @param written  track files written, by source; a source with nothing to write is there with 0
      * @param groups   ids of the group files written
@@ -144,8 +147,9 @@ public final class TrackGenerator {
             case ISLAND -> installed.test("RoyalSkyblock");
             case BANK -> installed.test("RoyalBank") || installed.test("RoyalSkyblock");
             case SACKS -> installed.test("RoyalSacks");
-            // RoyalContests counts per player, not per profile, so every new profile would be paid for old contests
-            case CONTESTS -> installed.test("RoyalContests") && !installed.test("RoyalSkyblock");
+            // where contests count per player, every new profile would be paid for the old ones
+            case CONTESTS -> installed.test("RoyalContests")
+                    && (!installed.test("RoyalSkyblock") || installed.test(CONTESTS_PER_PROFILE));
             case GARDEN, GARDEN_MILESTONES -> installed.test(GARDEN_PLUGIN);
         };
     }

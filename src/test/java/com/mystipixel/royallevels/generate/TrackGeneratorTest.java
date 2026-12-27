@@ -140,8 +140,11 @@ class TrackGeneratorTest {
         assertEquals("%royalskyblock_bank_level%", read("tracks/progress/bank_level.yml").getString("value"));
         assertEquals(1, read("tracks/progress/sack_mining.yml").getInt("max-tier"));
         assertEquals("%royalskyblock_level%", read("tracks/progress/island_level.yml").getString("value"));
-        // contests count per player, so with profiles they would pay again on every new one
+        // where contests count per player, they would pay again on every new profile
         assertFalse(result.written().containsKey(Source.CONTESTS));
+        assertEquals(1, run(Set.of("RoyalSkyblock", "RoyalContests", TrackGenerator.CONTESTS_PER_PROFILE)).written()
+                .get(Source.CONTESTS));
+        Files.delete(plugins.resolve("RoyalLevels/tracks/progress/contest_wheat.yml"));
         assertEquals(1, run(Set.of("RoyalContests")).total());
     }
 

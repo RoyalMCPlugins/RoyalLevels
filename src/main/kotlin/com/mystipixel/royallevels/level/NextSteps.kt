@@ -64,6 +64,21 @@ object NextSteps {
         return steps
     }
 
+    /**
+     * Whether an empty list means that the player is done. It does not while their level is loading, when a track only
+     * waits for its conditions, or when no track can move at all. Tracks of plugins that are not there don't count.
+     */
+    fun everythingDone(player: Player): Boolean {
+        if (LevelService.session(player)?.ready != true) {
+            return false
+        }
+        val tracks = Tracks.values().filter { track ->
+            track.group?.hidden == false && track.missingPlugins.isEmpty()
+                    && !(track.hideBeforeTier1 && track.tierOf(LevelService.trackValue(player, track)) == 0)
+        }
+        return tracks.isNotEmpty() && tracks.all { it.tierOf(LevelService.trackValue(player, it)) >= it.maxTier }
+    }
+
     /** Not a track the menu does not show either, or one that cannot move right now. */
     private fun shown(player: Player, track: Track, value: Double): Boolean {
         val group = track.group

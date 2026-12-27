@@ -2,6 +2,7 @@ package com.mystipixel.royallevels.commands
 
 import com.mystipixel.royallevels.gui.Menus
 import com.mystipixel.royallevels.hooks.Boards
+import com.mystipixel.royallevels.hooks.ProfileHook
 import com.mystipixel.royallevels.level.LevelService
 import com.mystipixel.royallevels.level.LevelSettings
 import com.mystipixel.royallevels.plugin
@@ -36,6 +37,10 @@ object CommandLevel : PluginCommand(
         if (args.isEmpty()) {
             if (sender !is Player) {
                 sender.sendMessage(plugin.langYml.getMessage("not-player"))
+                return
+            }
+            if (ProfileHook.isClosed(sender)) {
+                sender.sendMessage(plugin.langYml.getMessage("profile-closed"))
                 return
             }
             Menus.openMain(sender)
