@@ -48,7 +48,7 @@ leaderboard:
 xp-formula: 100
 # max-level: 500 # (Optional) The max level, if not specified, there is no max level
 
-# List
+# List (used instead of the formula when it is set; its length is the max level)
 # xp-requirements:
 #   - 50
 #   - 125
