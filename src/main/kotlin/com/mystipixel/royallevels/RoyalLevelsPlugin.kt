@@ -23,6 +23,7 @@ import com.mystipixel.royallevels.storage.Store
 import com.mystipixel.royallevels.tracks.OwnerCounting
 import com.mystipixel.royallevels.tracks.Tracks
 import com.willfp.eco.core.command.impl.PluginCommand
+import com.willfp.eco.core.config.base.ConfigYml
 import com.willfp.libreforge.loader.LibreforgePlugin
 import com.willfp.libreforge.loader.configs.ConfigCategory
 import org.bukkit.event.Listener
@@ -61,6 +62,13 @@ class RoyalLevelsPlugin : LibreforgePlugin() {
     fun store(): Store? = store
 
     fun dbExecutor(): DbExecutor? = executor
+
+    /**
+     * Keep keys the shipped config.yml doesn't have. eco's default drops every such key at startup, and
+     * several sections here are open lists the owner fills in (prefixes, reward-messages, placeholders) or
+     * settings that ship commented out (max-level, xp-requirements). Missing default keys are still added.
+     */
+    override fun createConfigYml(): ConfigYml = ConfigYml(this, false)
 
     // groups and rewards first: tracks and config.yml refer to them by id
     override fun loadConfigCategories(): List<ConfigCategory> = listOf(

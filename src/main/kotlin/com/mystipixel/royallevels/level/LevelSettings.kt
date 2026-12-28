@@ -65,8 +65,9 @@ object LevelSettings {
     /** Re-reads config.yml. If it has no usable curve (a broken file reads as empty), the last good settings stay. */
     fun reload() {
         val config = plugin.configYml
-        val formula = config.getStringOrNull("xp-formula")
         val requirements = config.getDoublesOrNull("xp-requirements")
+        // the list wins: eco puts a removed xp-formula back into config.yml, so it is there either way
+        val formula = if (requirements.isNullOrEmpty()) config.getStringOrNull("xp-formula") else null
         if (formula == null && requirements.isNullOrEmpty()) {
             if (current != null) {
                 plugin.logger.severe("config.yml has neither xp-formula nor xp-requirements (is the file " +
